@@ -51,7 +51,7 @@ try {
   const raw = Buffer.from(JSON.stringify(event))
   const wh = await fetch(`${base}/v1/integrations/aurapay/webhook`, { method: 'POST', body: raw, headers: { 'Content-Type': 'application/json', 'X-AuraPay-Event': event.event_type, 'X-AuraPay-Signature': signAuraPay(raw, AP_SECRET) } })
   const whJson = await wh.json()
-  out({ step: 'webhook', status: wh.status, ...whJson })
+  out({ step: 'webhook', http: wh.status, ...whJson })
   if (!whJson.invoiceId) process.exit(1)
 
   let inv
