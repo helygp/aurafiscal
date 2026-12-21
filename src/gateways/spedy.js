@@ -1,0 +1,247 @@
+/**
+ * gateways/spedy.js — gateway Spedy (REST, emissão ASSÍNCRONA). Corrige os 8 bugs conhecidos do adapter atual do ERP
+ * (services/api/src/modules/fiscal/adapters.js, que NÃO foi alterado):
+ *   1. cancelamento: o campo é `reason` (era `justification`)                                   → cancel()
+ *   2. forma de pagamento: enum do provedor (money/pix/billetBanking/…/other), nunca '99'       → buildBody()
+ *   3. campos fiscais completos no item: ncm/cfop/unit + unitTax/quantityTax/unitTaxAmount +
+ *      taxes.icms{origin,csosn} + taxes.pis{cst} + taxes.cofins{cst}                            → buildBody()
+ *   4. status `denied` (denegada) e todos os demais (created/enqueued/received/inContingent/
+ *      authorized/rejected/denied/canceled/removed/disabled)                                     → SPEDY_STATUS/mapSpedy()
+ *   5. protocolo em `authorization.protocol` (não no topo), data em `authorization.date`          → mapSpedy()
+ *   6. find(): consulta por integrationId, conferindo o retorno (nunca "chuta" o primeiro item)   → find()
+ *   7. CST de PIS/COFINS não é fixo: vem do item › config da empresa › padrão '49'                → buildBody() (+validate.js)
+ *   8. webhooks assinados (Standard Webhooks/HMAC) são VERIFICADOS                                → verifyWebhook()/parseWebhook()
+ *
+ * Fatos (docs.spedy.com.br): auth X-Api-Key POR EMPRESA (a chave titular cria empresas); idempotência por integrationId
+ * (≤36; reusar o mesmo atualiza a nota em vez de duplicar); limite 60 req/min e 5 req/s (429); cancelar =
+ * DELETE /product-invoices/{id} {reason}; CC-e = POST /product-invoices/{id}/corrections {letter} (15–1000);
+ * segredo de webhook é da CONTA (GET /v1/webhooks/secret), formato whsec_<base64>.
+ *
+ * NFS-e (payload.model === 'nfse'): mesmos verbos em /service-invoices (emitir, consultar, localizar, cancelar com {reason},
+ * PDF/XML). NFS-e não tem Carta de Correção. O modelo da nota vem de inv.payload.model (gravado na emissão).
+ *
+ * Itens marcados "VALIDAR NO SANDBOX" não estão confirmados na documentação pública (ver README › Pendências).
+ */
+import { sanitizeMessage } from '../log.js'
+import { safeDownload } from '../safe-fetch.js'
+import { verifyWebhook } from '../webhooks.js'
+import { DEFAULT_PIS_COFINS_CST, normEnvironment } from '../validate.js'
+
+export const SPEDY_STATUS = {
+  created: 'processing',      // rascunho (issue:false) — nós sempre enviamos issue:true, então é transitório
+  enqueued: 'processing', received: 'processing', inContingent: 'processing',
+  authorized: 'authorized',
+  rejected: 'rejected',
+  denied: 'rejected',         // denegada: terminal; vira 'rejected' + denied:true (providerStatus 'denied')
+  canceled: 'cancelled', cancelled: 'cancelled',
+  removed: 'cancelled', disabled: 'cancelled',   // removida / numeração inutilizada: nota sem validade, libera o pedido
+}
+export const FINAL_PROVIDER_STATUSES = ['authorized', 'rejected', 'denied', 'canceled', 'removed', 'disabled']
+
+/** Indicador de IE do destinatário (indIEDest) — nomes do enum: VALIDAR NO SANDBOX (substituível por config). */
+const IE_INDICATOR = { 1: 'taxPayer', 2: 'exempt', 9: 'nonTaxPayer' }
+
+const DENIED_MSG = 'Nota denegada pela SEFAZ (irregularidade fiscal do emitente ou do destinatário). Não pode ser corrigida nem reaproveitada: regularize a situação e emita uma nova nota.'
+
+export function mapSpedy(b, secrets) {
+  const ps = b?.status ?? null
+  const status = SPEDY_STATUS[ps] ?? 'processing'
+  const denied = ps === 'denied'
+  const detail = b?.processingDetail
+  let error
+  if (denied) error = sanitizeMessage(detail?.message ? `${DENIED_MSG} Detalhe: ${detail.message}` : DENIED_MSG, secrets)
+  else if (status === 'rejected') error = sanitizeMessage(detail?.message ?? 'Rejeitada.', secrets)
+  else if (detail?.status === 'failed') error = sanitizeMessage(detail.message ?? 'Falha no processamento.', secrets)
+  return {
+    status, providerStatus: ps ?? undefined, denied: denied || undefined,
+    externalId: b?.id ?? undefined, integrationId: b?.integrationId ?? undefined,
+    number: b?.number != null ? String(b.number) : undefined, series: b?.rps?.series != null ? String(b.rps.series) : b?.series != null ? String(b.series) : undefined,   // NFS-e: série do RPS/DPS
+    accessKey: b?.accessKey ?? undefined,
+    protocol: b?.authorization?.protocol ?? undefined,                  // ← nível certo (não é b.protocol)
+    authorizedAt: b?.authorization?.date ?? undefined,
+    cnpj: b?.company?.federalTaxNumber ? String(b.company.federalTaxNumber).replace(/\D/g, '') : undefined,
+    error,
+  }
+}
+
+/** Recurso da API por modelo de nota. Sem modelo (notas antigas) = NF-e. */
+export const resourceOf = (model) => (model === 'nfse' ? '/service-invoices' : '/product-invoices')
+const modelOfInv = (inv) => inv?.payload?.model ?? inv?.model ?? 'nfe'
+const NFSE_NO_CCE = 'NFS-e não tem Carta de Correção: cancele e emita uma nova nota.'
+
+const UNCERTAIN = { status: 'processing', uncertain: true, providerStatus: 'sem_confirmacao' }
+const isAmbiguous = (r) => r.network || r.status === 408 || r.status >= 500
+const normalizeLetter = (raw) => String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+function errText(r, secrets) {
+  if (r.network) return `Spedy: ${r.netError}.`
+  if (r.status === 401 || r.status === 403) return 'Credencial recusada pela Spedy.'
+  const j = r.json
+  const msg = j?.message ?? j?.error ?? j?.title ?? (Array.isArray(j?.errors) ? j.errors.map((e) => e?.message ?? e).join('; ') : j?.errors) ?? r.text
+  return `Spedy respondeu ${r.status}: ${sanitizeMessage(msg, secrets)}`
+}
+
+export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titularApiKey, webhookSecrets = [], toleranceSec = 300, ieIndicatorMap = IE_INDICATOR, resolve, getUntrusted } = {}) {
+  const base = (ctx) => String(baseUrls[ctx.environment] ?? baseUrls.sandbox).replace(/\/+$/, '')
+  const keyOf = (ctx) => ctx.secrets?.apiKey
+
+  /** Uma chamada HTTP sob o limitador da empresa. `idempotent` libera retry em 5xx/rede (só consultas). */
+  async function http(ctx, method, path, body, { idempotent = false, apiKey = keyOf(ctx), schedKey = ctx.company?.id ?? 'titular' } = {}) {
+    const url = `${base(ctx)}${path}`
+    return limiter.schedule(schedKey, async () => {
+      try {
+        const r = await fetchImpl(url, { method, headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), 'X-Api-Key': apiKey },
+          body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) })
+        const text = await r.text(); let json = null; try { json = text ? JSON.parse(text) : null } catch { /* não-JSON */ }
+        const ra = Number(r.headers.get('retry-after'))
+        return { ok: r.ok, status: r.status, json, text, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined }
+      } catch (e) { return { ok: false, status: 0, network: true, json: null, text: '', netError: e?.name === 'TimeoutError' ? 'tempo esgotado' : 'falha de rede' } }
+    }, { retries: 3, classify: (r) => (r.status === 429 ? { retryAfterMs: r.retryAfterMs } : idempotent && isAmbiguous(r) ? {} : null) })
+  }
+
+  /** Corpo da NF-e (CreateProductInvoiceDto). Pura: testável sem rede. */
+  function buildBody(ctx, p) {
+    const b = p.buyer
+    const finalCustomer = typeof p.isFinalCustomer === 'boolean' ? p.isFinalCustomer : b.ieIndicator === 9
+    const method = p.payment?.method ?? ctx.company?.config?.defaultPaymentMethod ?? 'other'
+    const receiver = {
+      name: b.name, federalTaxNumber: b.document, email: b.email || undefined,
+      stateTaxNumberIndicator: ieIndicatorMap[b.ieIndicator], stateTaxNumber: b.stateRegistration || undefined,
+      address: { street: b.address.street, number: b.address.number || 'S/N', district: b.address.district, postalCode: String(b.address.zip).replace(/\D/g, ''),
+        additionalInformation: b.address.complement || undefined, city: { code: b.address.cityIbge, name: b.address.city, state: b.address.state } },
+    }
+    return {
+      integrationId: String(p.invoiceId).slice(0, 36),
+      isFinalCustomer: finalCustomer, operationType: 'outgoing', purposeType: 'normal', destination: p.interstate ? 'interstate' : 'internal',
+      presenceType: 'none', operationNature: 'Venda de mercadoria', sendEmailToCustomer: false, issue: true,
+      additionalInformation: p.note || undefined,
+      receiver,
+      items: p.items.map((i) => ({
+        code: i.code, description: i.description, ncm: i.ncm, cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
+        unitTax: i.unit, quantityTax: i.qty, unitTaxAmount: i.unitPrice,          // tributável = comercial (exigido nos itens inline)
+        taxes: {
+          icms: { origin: Number(i.origin), csosn: Number(i.csosn) },
+          pis: { cst: Number(i.pisCst ?? ctx.company?.config?.pisCst ?? DEFAULT_PIS_COFINS_CST) },        // nunca fixo (bug 7)
+          cofins: { cst: Number(i.cofinsCst ?? ctx.company?.config?.cofinsCst ?? DEFAULT_PIS_COFINS_CST) },
+        },
+      })),
+      payments: [{ method, amount: p.total }],                                      // enum do provedor (bug 2)
+      total: { invoiceAmount: p.total, productAmount: p.total },
+    }
+  }
+
+  /** Corpo da NFS-e (CreateServiceInvoiceDto). Pura: testável sem rede. Alíquotas em percentual (3 = 3%). */
+  function buildServiceBody(ctx, p) {
+    const b = p.buyer, s = p.service ?? {}
+    const receiver = { name: b.name, federalTaxNumber: b.document, email: b.email || undefined, cityTaxNumber: b.cityTaxNumber || undefined }
+    if (b.address) receiver.address = { street: b.address.street, number: b.address.number || 'S/N', district: b.address.district, postalCode: String(b.address.zip).replace(/\D/g, ''),
+      additionalInformation: b.address.complement || undefined, city: { code: b.address.cityIbge, name: b.address.city, state: b.address.state } }
+    const fsc = s.federalServiceCode ? (String(s.federalServiceCode).includes('.') ? s.federalServiceCode : String(s.federalServiceCode).replace(/^(\d{1,2})(\d{2})$/, (_, a, c) => `${Number(a)}.${c}`)) : undefined
+    const total = { invoiceAmount: p.total, serviceAmount: p.total }
+    if (s.issRate != null) total.issRate = s.issRate
+    if (s.issWithheld != null) total.issWithheld = s.issWithheld
+    const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+    return clean({
+      integrationId: String(p.invoiceId).slice(0, 36), issue: true, sendEmailToCustomer: Boolean(p.sendEmailToCustomer),
+      effectiveDate: p.effectiveDate || undefined, description: p.description, additionalInformation: p.note || undefined,
+      receiver: clean(receiver),
+      federalServiceCode: fsc, cityServiceCode: s.cityServiceCode, nationalTaxationCode: s.nationalTaxationCode ? String(s.nationalTaxationCode).replace(/\D/g, '') : undefined,
+      nbsCode: s.nbsCode, cnaeCode: s.cnaeCode ? String(s.cnaeCode).replace(/\D/g, '') : undefined, taxationType: s.taxationType,
+      total,
+    })
+  }
+
+  return {
+    name: 'spedy', implemented: true, environments: ['sandbox', 'production'], buildBody, buildServiceBody, models: ['nfe', 'nfse'],
+
+    async emit(ctx, p) {
+      const nfse = p.model === 'nfse'
+      const r = await http(ctx, 'POST', resourceOf(p.model), nfse ? buildServiceBody(ctx, p) : buildBody(ctx, p))
+      if (r.status === 429) return { notSent: true, retryAfterMs: r.retryAfterMs ?? 1000 }       // o provedor não processou: pode reenviar
+      if (isAmbiguous(r)) return { ...UNCERTAIN }
+      if (r.status === 401 || r.status === 403) return { status: 'error', error: 'Chave da Spedy recusada.' }
+      if (!r.ok) return { status: 'error', error: errText(r, ctx.secrets) }
+      const m = mapSpedy(r.json ?? {}, ctx.secrets)
+      return m.externalId ? m : { ...UNCERTAIN }   // aceitou mas não identificou a nota: reconciliar, nunca reemitir
+    },
+
+    async refresh(ctx, inv) {
+      if (!inv.externalId) return { status: inv.status }
+      const r = await http(ctx, 'GET', `${resourceOf(modelOfInv(inv))}/${encodeURIComponent(inv.externalId)}`, undefined, { idempotent: true })
+      return r.ok ? mapSpedy(r.json ?? {}, ctx.secrets) : { status: inv.status, checkFailed: true }
+    },
+
+    /** Localiza nota presa SEM external_id pelo integrationId (= id da nota no AuraFiscal). Confere o retorno item a item. */
+    async find(ctx, inv) {
+      const want = String(inv.id).slice(0, 36)
+      for (let page = 1; page <= 3; page++) {
+        const qs = page === 1 ? `integrationId=${encodeURIComponent(want)}&pageSize=100` : `integrationId=${encodeURIComponent(want)}&pageSize=100&page=${page}`
+        const r = await http(ctx, 'GET', `${resourceOf(modelOfInv(inv))}?${qs}`, undefined, { idempotent: true })
+        if (!r.ok) return { inconclusive: true }
+        const list = Array.isArray(r.json) ? r.json : (r.json?.items ?? r.json?.data ?? r.json?.results)
+        if (!Array.isArray(list)) return { inconclusive: true }
+        const hit = list.find((x) => x?.integrationId === want)
+        if (hit) return mapSpedy(hit, ctx.secrets)
+        if (list.length === 0 && page === 1) return { notFound: true }
+        if (!r.json?.hasNext) break
+      }
+      return { inconclusive: true }   // veio lista mas sem a nota (filtro pode ser ignorado): não afirma que não existe
+    },
+
+    async cancel(ctx, inv, reason) {
+      if (!inv.externalId) return { ok: false, error: 'Nota sem identificador no provedor.' }
+      const r = await http(ctx, 'DELETE', `${resourceOf(modelOfInv(inv))}/${encodeURIComponent(inv.externalId)}`, { reason })   // `reason` (bug 1)
+      if (r.status === 429) return { ok: false, notSent: true, retryAfterMs: r.retryAfterMs ?? 1000, error: 'Limite de requisições do provedor. Tente novamente.' }   // #381 C1: o provedor não processou
+      if (!r.ok) return { ok: false, network: isAmbiguous(r), error: errText(r, ctx.secrets) }
+      const m = mapSpedy(r.json ?? {}, ctx.secrets)
+      return { ok: true, confirmed: m.status === 'cancelled', providerStatus: m.providerStatus }   // normalmente assíncrono
+    },
+
+    /** CC-e. VALIDAR NO SANDBOX: a resposta de sucesso não é documentada (eventId lido de eventId|id se vier). */
+    async correct(ctx, inv, text) {
+      if (modelOfInv(inv) === 'nfse') return { ok: false, error: NFSE_NO_CCE }
+      if (!inv.externalId) return { ok: false, error: 'Nota sem identificador no provedor.' }
+      const r = await http(ctx, 'POST', `/product-invoices/${encodeURIComponent(inv.externalId)}/corrections`, { letter: normalizeLetter(text) })
+      if (r.status === 429) return { ok: false, notSent: true, retryAfterMs: r.retryAfterMs ?? 1000, error: 'Limite de requisições do provedor. Tente novamente.' }   // #381: o provedor não processou
+      if (!r.ok) return { ok: false, network: isAmbiguous(r), error: errText(r, ctx.secrets) }
+      const ev = r.json?.eventId ?? r.json?.id
+      return { ok: true, confirmed: false, eventId: typeof ev === 'string' ? ev.slice(0, 80) : undefined }
+    },
+
+    async document(ctx, inv, kind) {
+      if (!inv.externalId) throw Object.assign(new Error('Nota sem identificador no provedor.'), { status: 409 })
+      await limiter.acquire(ctx.company.id)
+      return safeDownload(`${base(ctx)}${resourceOf(modelOfInv(inv))}/${encodeURIComponent(inv.externalId)}/${kind}`,
+        { headers: { 'X-Api-Key': keyOf(ctx), Accept: '*/*' }, trustedOrigin: base(ctx), fetchImpl, resolve, getUntrusted, secrets: ctx.secrets })
+    },
+
+    /** Cria a empresa na conta titular da AuraWorx. VALIDAR NO SANDBOX: o corpo/retorno de POST /companies não foi confirmado. */
+    async provisionCompany(ctx, company) {
+      if (!titularApiKey) return { ok: false, status: 501, error: 'Chave titular do Spedy (SPEDY_TITULAR_API_KEY) não configurada: informe providerApiKey da empresa.' }
+      const r = await http(ctx, 'POST', '/companies', {
+        name: company.legalName, tradeName: company.tradeName || undefined, federalTaxNumber: company.cnpj, email: company.email || undefined,
+        taxRegime: company.taxRegime === 'mei' ? 'simplesNacionalMEI' : 'simplesNacional', stateTaxNumber: company.stateRegistration || undefined,
+        address: company.address && { street: company.address.street, number: company.address.number || 'S/N', district: company.address.district,
+          postalCode: company.address.zip, city: { code: company.address.cityIbge, name: company.address.city, state: company.address.state } },
+      }, { apiKey: titularApiKey, schedKey: 'titular' })
+      if (!r.ok) return { ok: false, status: 502, error: errText(r, { titularApiKey }) }
+      const apiKey = r.json?.apiKey ?? r.json?.key
+      return { ok: true, providerRef: r.json?.id ? String(r.json.id) : undefined, apiKey: typeof apiKey === 'string' ? apiKey : undefined }
+    },
+
+    /** Segredos de assinatura candidatos: o da empresa (se houver) + os da conta (env). */
+    webhookSecretsFor(company, companySecrets) { return [companySecrets?.webhookSecret, ...webhookSecrets].filter(Boolean) },
+
+    verifyWebhook({ rawBody, headers, secrets, now }) { return verifyWebhook({ rawBody, headers, secrets, toleranceSec, now }) },
+
+    /** Interpreta o corpo (JÁ verificado). Eventos de emissão: invoice.*; os demais (inbound_*) são ignorados. */
+    parseWebhook(body) {
+      const ev = String(body?.event ?? '')
+      const d = body?.data ?? {}
+      const cnpj = String(d.company?.federalTaxNumber ?? d.invoice?.company?.federalTaxNumber ?? '').replace(/\D/g, '') || undefined
+      if (!/^invoice\./.test(ev)) return { ignored: true, event: ev, cnpj }
+      if (d.model && !['productInvoice', 'serviceInvoice'].includes(d.model)) return { ignored: true, event: ev, cnpj }   // NFC-e ainda não é tratada
+      return { event: ev, eventId: body?.id, externalId: d.id, integrationId: d.integrationId, cnpj, environment: normEnvironment(d.environmentType) ?? undefined, result: mapSpedy(d) }
+    },
+  }
+}

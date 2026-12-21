@@ -1,0 +1,22 @@
+{
+  "name": "@aura/aurafiscal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AuraFiscal — camada fiscal (gateway de provedores de NF) do ecossistema Aura",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "migrate": "node src/migrate.js",
+    "build": "echo 'aurafiscal: no build step'",
+    "test": "node --test test/*.test.mjs",
+    "tenant-secret": "node src/auth.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "jose": "^5.6.3",
+    "pg": "^8.11.0",
+    "zod": "^3.23.8"
+  }
+}
