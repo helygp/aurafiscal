@@ -55,7 +55,7 @@ export function mapSpedy(b, secrets) {
   return {
     status, providerStatus: ps ?? undefined, denied: denied || undefined,
     externalId: b?.id ?? undefined, integrationId: b?.integrationId ?? undefined,
-    number: b?.number != null ? String(b.number) : undefined, series: b?.rps?.series != null ? String(b.rps.series) : b?.series != null ? String(b.series) : undefined,   // NFS-e: série do RPS/DPS
+    number: b?.number != null && Number(b.number) > 0 ? String(b.number) : undefined,   // 0 = ainda sem número (rejeitada/na fila) series: b?.rps?.series != null ? String(b.rps.series) : b?.series != null ? String(b.series) : undefined,   // NFS-e: série do RPS/DPS
     accessKey: b?.accessKey ?? undefined,
     protocol: b?.authorization?.protocol ?? undefined,                  // ← nível certo (não é b.protocol)
     authorizedAt: b?.authorization?.date ?? undefined,
