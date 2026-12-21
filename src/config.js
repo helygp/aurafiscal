@@ -39,6 +39,16 @@ export function loadConfig(env = process.env) {
       maxQueue: int(env.AURAFISCAL_RATE_MAX_QUEUE, 200), maxWaitMs: int(env.AURAFISCAL_RATE_MAX_WAIT_MS, 20_000) },
     reconcileIntervalMs: int(env.AURAFISCAL_RECONCILE_MS, 60_000),
     webhookToleranceSec: int(env.AURAFISCAL_WEBHOOK_TOLERANCE_S, 300),
+    // assinatura paga no AuraPay ⇒ NFS-e da AuraWorx (src/integrations/aurapay.js)
+    aurapay: {
+      secrets: String(env.AURAPAY_WEBHOOK_SECRETS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+      baseUrl: env.AURAPAY_URL || undefined,
+      apiKey: env.AURAPAY_API_KEY || undefined,
+      tenant: env.AURAPAY_BILLING_TENANT || undefined,
+      companyId: env.AURAPAY_BILLING_COMPANY_ID || undefined,
+      cnpj: env.AURAPAY_BILLING_CNPJ || undefined,
+      productNames: (() => { try { return JSON.parse(env.AURAPAY_PRODUCT_NAMES || '{}') } catch { return {} } })(),
+    },
   }
 }
 

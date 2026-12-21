@@ -11,12 +11,13 @@ import { defaultRegistry } from './gateways/index.js'
 import { createService } from './service.js'
 import { createServiceAuth } from './auth.js'
 import { createApp } from './app.js'
+import { createAuraPayBilling, createAuraPayClient } from './integrations/aurapay.js'
 
 export async function buildApp(env = process.env, overrides = {}) {
   const config = loadConfig(env)
   assertConfig(config)
   const logger = overrides.logger ?? createLogger()
-  for (const s of [config.serviceSecret, config.vaultKey, config.spedy.titularApiKey, ...config.spedy.webhookSecrets]) registerSecret(s)
+  for (const s of [config.serviceSecret, config.vaultKey, config.spedy.titularApiKey, ...config.spedy.webhookSecrets, config.aurapay.apiKey, ...config.aurapay.secrets]) registerSecret(s)
 
   const repo = overrides.repo ?? await createRepo(config)
   if (repo.kind === 'pg' && config.autoMigrate) {
@@ -28,7 +29,9 @@ export async function buildApp(env = process.env, overrides = {}) {
   const registry = overrides.registry ?? defaultRegistry({ config, limiter })
   const service = createService({ repo, registry, vault, logger, config })
   const auth = createServiceAuth({ master: config.serviceSecret, allowShared: config.allowSharedSigning })
-  const app = createApp({ service, auth, repo, logger })
+  const aurapayClient = overrides.aurapayClient ?? createAuraPayClient({ baseUrl: config.aurapay.baseUrl, apiKey: config.aurapay.apiKey })
+  const aurapayBilling = createAuraPayBilling({ service, cfg: { ...config.aurapay, client: aurapayClient }, logger })
+  const app = createApp({ service, auth, repo, logger, aurapayBilling })
   return { app, service, config, repo, logger }
 }
 

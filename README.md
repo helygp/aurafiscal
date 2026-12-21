@@ -337,3 +337,22 @@ node services/api/scripts/test-fiscal-aurafiscal.mjs   # sem banco, sem rede ext
 | **F3** | Container + Traefik + banco em staging2; webhook público; Spedy sandbox ponta a ponta com CNPJ+A1 reais de teste; metering e alertas (notas presas, 429, falhas de webhook) | Ciclo completo: emitir, webhook, cancelar, CC-e, PDF/XML no sandbox |
 | **F4** | Produção para o 1º tenant (fastmalhas): `productionEnabled`, runbook, backup do schema; gateway **secundário** (NFE.io ou PlugNotas) para contingência; liberação manual de nota presa; reprocessamento de webhooks `failed` | 1ª NF-e real; simulação de queda do Spedy |
 | **F5** | Produto: cobrança por nota (metering → AuraPay), painel multi-tenant, onboarding de empresa/certificado, NFC-e/NFS-e, inutilização, relatórios, regime normal | Venda para tenants além do ERP |
+
+## Assinatura paga no AuraPay ⇒ NFS-e da AuraWorx
+
+`POST /v1/integrations/aurapay/webhook` recebe o webhook OUT do AuraPay (`X-AuraPay-Signature: sha256=<hmac do corpo bruto>`).
+`subscription.activated` e `subscription.renewed` (só disparados depois do pagamento confirmado) emitem uma NFS-e da empresa
+emissora; os outros eventos são ignorados. Uma nota por período: `Idempotency-Key` e `orderId` = `aurapay:<subscription_id>:<AAAA-MM-DD do início do período>`,
+então a reentrega do mesmo evento devolve a mesma nota. O tomador (nome, e-mail, CPF/CNPJ) vem de `GET /v1/customers/:id` do AuraPay;
+os códigos do serviço vêm de `config.nfse` da empresa emissora. Cliente sem CPF/CNPJ: responde 200 sem nota e loga `SEM nota`.
+
+| Variável | Uso |
+|---|---|
+| `AURAPAY_WEBHOOK_SECRETS` | segredo(s) do registro em `aurapay.product_webhooks` (vírgula = rotação). Vazio = integração desligada (503) |
+| `AURAPAY_URL`, `AURAPAY_API_KEY` | leitura do cliente no AuraPay |
+| `AURAPAY_BILLING_TENANT` | tenant do AuraFiscal onde está a empresa emissora (ex.: `auraworx`) |
+| `AURAPAY_BILLING_COMPANY_ID` ou `AURAPAY_BILLING_CNPJ` | empresa emissora |
+| `AURAPAY_PRODUCT_NAMES` | JSON `{"auraself":"AuraSelf",...}` para a descrição da nota |
+
+No AuraPay, registrar um webhook por produto (`POST /v1/product-webhooks`) com `event_types` `subscription.activated` e `subscription.renewed`.
+Fumaça no sandbox real: `SPEDY_API_KEY=… node scripts/aurapay-sandbox.mjs [config-nfse.json]`.

@@ -10,6 +10,7 @@
  *   GET  /v1/invoices/:id/document?kind=pdf|xml
  *   GET  /v1/usage?from&to                     metering do tenant
  *   POST /v1/webhooks/:provider                público; autenticado por assinatura HMAC (Standard Webhooks)
+ *   POST /v1/integrations/aurapay/webhook      público; X-AuraPay-Signature. Assinatura paga ⇒ NFS-e da AuraWorx
  */
 import express from 'express'
 import { HttpError } from './service.js'
@@ -31,7 +32,7 @@ function fixedWindow({ max, windowMs, keyFn, now = () => Date.now() }) {
 const ID_RE = /^[\w-]{1,64}$/
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 
-export function createApp({ service, auth, repo, logger, limits = {} }) {
+export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
@@ -51,6 +52,14 @@ export function createApp({ service, auth, repo, logger, limits = {} }) {
       if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Corpo inválido.', { code: 'bad_body' })
       const out = await service.handleWebhook(String(req.params.provider).toLowerCase(), { rawBody: req.body, headers: req.headers })
       res.status(200).json(out)
+    }))
+
+  if (aurapayBilling) app.post('/v1/integrations/aurapay/webhook',
+    fixedWindow({ max: limits.webhookPerMin ?? 300, windowMs: 60_000, keyFn: (req) => `ap:${req.ip}` }),
+    express.raw({ type: () => true, limit: '1mb' }),
+    wrap(async (req, res) => {
+      if (!Buffer.isBuffer(req.body)) throw new HttpError(400, 'Corpo inválido.', { code: 'bad_body' })
+      res.status(200).json(await aurapayBilling({ rawBody: req.body, headers: req.headers }))
     }))
 
   app.use(express.json({ limit: '1mb' }))
