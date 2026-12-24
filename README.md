@@ -15,6 +15,7 @@ provedores de nota fiscal**. O ERP deixa de falar com cada provedor e passa a fa
 | A AuraWorx contrata o provedor | Chave **titular** do Spedy fica com a AuraWorx (`SPEDY_TITULAR_API_KEY`); cada empresa tem a sua chave, guardada cifrada |
 | Primeiro gateway = Spedy | `src/gateways/spedy.js` (corrigido). `mock` para dev/testes; `secondary` é stub documentado |
 | Regime Simples | Validação aceita só `simples`/`mei`; CSOSN 101–900, CST PIS/COFINS configurável (padrão 49) |
+| Regras fiscais (F6, 23/12/2026) | Base pública, motor de regras, regras da empresa e crítica fiscal ficam **no AuraFiscal**, não no ERP: uma fonte de verdade para todos os produtos Aura |
 | ERP vira casca (F2) | Mesmo contrato `emit/refresh/find/cancel/document/correct`; adapter `aurafiscal` + flag `fiscal_backend=direct\|aurafiscal` por tenant **(feito em #373, nada ligado)** |
 
 ## Arquitetura
@@ -336,6 +337,7 @@ node services/api/scripts/test-fiscal-aurafiscal.mjs   # sem banco, sem rede ext
 | **F2** (#373 — código pronto) | Adapter `aurafiscal` no ERP (mesmo contrato) + flag por tenant `fiscal_backend=direct\|aurafiscal`; conexão e aba "Backend fiscal" no ERP | Tenant `staging2` emite no sandbox (gateway `mock`, depois Spedy) via AuraFiscal; `direct` segue intacto; rollback = trocar a flag |
 | **F3** | Container + Traefik + banco em staging2; webhook público; Spedy sandbox ponta a ponta com CNPJ+A1 reais de teste; metering e alertas (notas presas, 429, falhas de webhook) | Ciclo completo: emitir, webhook, cancelar, CC-e, PDF/XML no sandbox |
 | **F4** | Produção para o 1º tenant (fastmalhas): `productionEnabled`, runbook, backup do schema; gateway **secundário** (NFE.io ou PlugNotas) para contingência; liberação manual de nota presa; reprocessamento de webhooks `failed` | 1ª NF-e real; simulação de queda do Spedy |
+| **F6** (decisão do Hely, 23/12/2026) | **Fonte de verdade fiscal**: (1) base pública versionada por vigência (NCM Siscomex, TIPI, CEST/ST Confaz 142/2018, alíquotas ICMS por UF, MVA, CFOP, cClassTrib IBS/CBS); (2) motor de regras: o chamador manda fatos (emitente, destinatário, NCM, origem, operação, valores) e recebe CFOP/CST/alíquotas; (3) regras da empresa por cima da base (regime, benefício, exceção por produto) com aprovação do contador auditada; (4) crítica pré-emissão e análise de divergências (emitidas e de entrada). O ERP e os demais produtos mandam só fatos do negócio; validação local vira ajuda de tela | Ordem: base pública (NCM, TIPI, CEST) → motor de regras → rota de crítica |
 | **F5** | Produto: cobrança por nota (metering → AuraPay), painel multi-tenant, onboarding de empresa/certificado, NFC-e/NFS-e, inutilização, relatórios, regime normal | Venda para tenants além do ERP |
 
 ## Assinatura paga no AuraPay ⇒ NFS-e da AuraWorx
