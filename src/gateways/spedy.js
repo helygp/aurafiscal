@@ -100,6 +100,29 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     }, { retries: 3, classify: (r) => (r.status === 429 ? { retryAfterMs: r.retryAfterMs } : idempotent && isAmbiguous(r) ? {} : null) })
   }
 
+  /* Regime normal (Presumido/Real): tributos já calculados em centavos por taxes.js → reais para o provedor. */
+  const R = (c) => Math.round(c) / 100
+  const invoiceTotal = (p) => (p.taxTotals ? R(Math.round(p.total * 100) + p.taxTotals.ipi) : p.total)
+  function normalItemTaxes(i) {
+    const t = i.normalTaxes
+    const icms = { origin: Number(i.origin), cst: Number(t.icms.cst) }
+    if (t.icms.base > 0) Object.assign(icms, { baseTaxModality: 3, baseTax: R(t.icms.base), rate: t.icms.rate, amount: R(t.icms.amount),
+      ...(t.icms.reduction ? { baseTaxReduction: t.icms.reduction } : {}) })   // modBC 3 = valor da operação
+    const pc = (x) => ({ cst: Number(x.cst), ...(x.base > 0 ? { baseTax: R(x.base), rate: x.rate, amount: R(x.amount) } : {}) })
+    const out = { icms, pis: pc(t.pis), cofins: pc(t.cofins),
+      ibsCbs: { cst: Number(t.ibsCbs.cst), classification: Number(t.ibsCbs.classification), baseTax: R(t.ibsCbs.base),
+        ibsStateRate: t.ibsCbs.ibsStateRate, ibsStateAmount: R(t.ibsCbs.ibsStateAmount), ibsCityRate: t.ibsCbs.ibsCityRate, ibsCityAmount: R(t.ibsCbs.ibsCityAmount),
+        ibsAmount: R(t.ibsCbs.ibsAmount), cbsRate: t.ibsCbs.cbsRate, cbsAmount: R(t.ibsCbs.cbsAmount) } }
+    if (t.ipi) out.ipi = { cst: Number(t.ipi.cst), classificationCode: t.ipi.enq, ...(t.ipi.base > 0 ? { baseTax: R(t.ipi.base), rate: t.ipi.rate, amount: R(t.ipi.amount) } : {}) }
+    return out
+  }
+  function normalTotals(p) {
+    const z = p.taxTotals
+    return { productAmount: p.total, invoiceAmount: invoiceTotal(p), icmsBaseTax: R(z.icmsBase), icmsAmount: R(z.icms), ipiAmount: R(z.ipi),
+      pisAmount: R(z.pis), cofinsAmount: R(z.cofins), ibsCbsBaseTax: R(z.ibsCbsBase), ibsStateAmount: R(z.ibsState), ibsCityAmount: R(z.ibsCity),
+      ibsAmount: R(z.ibs), cbsAmount: R(z.cbs), amountIncludesIbsCbs: false }      // 2026–: IBS/CBS informativo, fora do vNF
+  }
+
   /** Corpo da NF-e (CreateProductInvoiceDto). Pura: testável sem rede. */
   function buildBody(ctx, p) {
     const b = p.buyer
@@ -118,16 +141,17 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
       additionalInformation: p.note || undefined,
       receiver,
       items: p.items.map((i) => ({
-        code: i.code, description: i.description, ncm: i.ncm, cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
+        code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, gtinCode: i.ean || undefined,
+        cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
         unitTax: i.unit, quantityTax: i.qty, unitTaxAmount: i.unitPrice,          // tributável = comercial (exigido nos itens inline)
-        taxes: {
+        taxes: i.normalTaxes ? normalItemTaxes(i) : {
           icms: { origin: Number(i.origin), csosn: Number(i.csosn) },
           pis: { cst: Number(i.pisCst ?? ctx.company?.config?.pisCst ?? DEFAULT_PIS_COFINS_CST) },        // nunca fixo (bug 7)
           cofins: { cst: Number(i.cofinsCst ?? ctx.company?.config?.cofinsCst ?? DEFAULT_PIS_COFINS_CST) },
         },
       })),
-      payments: [{ method, amount: p.total }],                                      // enum do provedor (bug 2)
-      total: { invoiceAmount: p.total, productAmount: p.total },
+      payments: [{ method, amount: invoiceTotal(p) }],                              // enum do provedor (bug 2)
+      total: p.taxTotals ? normalTotals(p) : { invoiceAmount: p.total, productAmount: p.total },
     }
   }
 
@@ -221,7 +245,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
       if (!titularApiKey) return { ok: false, status: 501, error: 'Chave titular do Spedy (SPEDY_TITULAR_API_KEY) não configurada: informe providerApiKey da empresa.' }
       const r = await http(ctx, 'POST', '/companies', {
         name: company.legalName, tradeName: company.tradeName || undefined, federalTaxNumber: company.cnpj, email: company.email || undefined,
-        taxRegime: company.taxRegime === 'mei' ? 'simplesNacionalMEI' : 'simplesNacional', stateTaxNumber: company.stateRegistration || undefined,
+        taxRegime: company.taxRegime === 'mei' ? 'simplesNacionalMEI' : ['presumido', 'real'].includes(company.taxRegime) ? 'regimeNormal' : 'simplesNacional', stateTaxNumber: company.stateRegistration || undefined,
         address: company.address && { street: company.address.street, number: company.address.number || 'S/N', district: company.address.district,
           postalCode: company.address.zip, city: { code: company.address.cityIbge, name: company.address.city, state: company.address.state } },
       }, { apiKey: titularApiKey, schedKey: 'titular' })

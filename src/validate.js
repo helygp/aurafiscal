@@ -5,6 +5,7 @@
  * Dinheiro em CENTAVOS inteiros na conferência (#331): soma dos itens == total da nota.
  */
 import { z } from 'zod'
+import { isNormalRegime, computeItemTaxes, sumTaxes } from './taxes.js'
 
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
 export const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100 + (n >= 0 ? 1e-7 : -1e-7)) : NaN }
@@ -39,8 +40,10 @@ const addressSchema = z.object({
 const itemSchema = z.object({
   code: z.union([z.string(), z.number()]), description: z.string().trim().min(1), ncm: z.union([z.string(), z.number()]),
   origin: z.coerce.number().int().min(0).max(8), ean: z.string().optional().nullable(), unit: z.string().trim().min(1).max(6),
-  qty: z.coerce.number(), unitPrice: z.coerce.number(), total: z.coerce.number(), cfop: z.union([z.string(), z.number()]), csosn: z.union([z.string(), z.number()]),
-  taxes: z.object({ pis: z.object({ cst: z.union([z.string(), z.number()]) }).optional(), cofins: z.object({ cst: z.union([z.string(), z.number()]) }).optional() }).optional(),
+  qty: z.coerce.number(), unitPrice: z.coerce.number(), total: z.coerce.number(), cfop: z.union([z.string(), z.number()]), csosn: z.union([z.string(), z.number()]).optional().nullable(),
+  cest: z.union([z.string(), z.number()]).optional().nullable(),
+  // regime normal: taxes.icms{cst,rate,baseReduction} · ipi{cst,rate,enq} · pis/cofins{cst,rate} · ibsCbs{cst,classification,…} (ver taxes.js)
+  taxes: z.object({ pis: z.object({ cst: z.union([z.string(), z.number()]) }).passthrough().optional(), cofins: z.object({ cst: z.union([z.string(), z.number()]) }).passthrough().optional() }).passthrough().optional(),
 }).passthrough()
 
 const payloadSchema = z.object({
@@ -76,10 +79,12 @@ export function validateInvoicePayload(input, company) {
 
   if (!company) add('empresa', 'Empresa emitente não encontrada.')
   else {
-    if (!['simples', 'mei'].includes(company.taxRegime)) add('empresa', `Regime "${company.taxRegime}" não suportado nesta versão (só Simples Nacional/MEI).`)
+    if (!['simples', 'mei', 'presumido', 'real'].includes(company.taxRegime)) add('empresa', `Regime "${company.taxRegime}" não suportado.`)
+    if (isNormalRegime(company.taxRegime) && !company.stateRegistration) add('empresa', 'Emitente do regime normal sem inscrição estadual.')
     const issuer = digits(p.issuer?.cnpj)
     if (issuer && issuer !== digits(company.cnpj)) add('empresa', 'O CNPJ emitente do payload difere da empresa selecionada.')
   }
+  const normal = isNormalRegime(company?.taxRegime)
   const coState = String(company?.address?.state ?? '').toUpperCase()
 
   const raw = p.buyer.address
@@ -107,7 +112,9 @@ export function validateInvoicePayload(input, company) {
     const ncm = digits(i.ncm), cfop = digits(i.cfop), csosn = digits(i.csosn)
     if (!/^\d{8}$/.test(ncm)) add('itens', `${nm}: NCM deve ter 8 dígitos.`)
     if (!/^[1-7]\d{3}$/.test(cfop) || cfop[0] !== (interstate ? '6' : '5')) add('itens', `${nm}: CFOP ${cfop || '(vazio)'} incompatível com operação ${interstate ? 'interestadual (deve começar com 6)' : 'interna (deve começar com 5)'}.`)
-    if (!CSOSN_OK.includes(csosn)) add('itens', `${nm}: CSOSN ${csosn || '(vazio)'} inválido.`)
+    if (!normal && !CSOSN_OK.includes(csosn)) add('itens', `${nm}: CSOSN ${csosn || '(vazio)'} inválido.`)
+    const cest = i.cest == null || i.cest === '' ? null : digits(i.cest)
+    if (cest && cest.length !== 7) add('itens', `${nm}: CEST deve ter 7 dígitos.`)
     const pis = String(i.taxes?.pis?.cst ?? pisDefault).padStart(2, '0'), cofins = String(i.taxes?.cofins?.cst ?? cofinsDefault).padStart(2, '0')
     if (!/^\d{2}$/.test(pis)) add('itens', `${nm}: CST de PIS inválido.`)
     if (!/^\d{2}$/.test(cofins)) add('itens', `${nm}: CST de COFINS inválido.`)
@@ -116,8 +123,15 @@ export function validateInvoicePayload(input, company) {
     const priceC = toCents(i.unitPrice), totalC = toCents(i.total)
     if (!(priceC > 0)) add('itens', `${nm}: preço zerado.`)
     else if (qty > 0 && totalC !== Math.round(qty * priceC + 1e-7)) add('itens', `${nm}: total (${brl(totalC)}) difere de quantidade × preço (${brl(Math.round(qty * priceC + 1e-7))}).`)
-    return { code: String(i.code), description: i.description, ncm, origin: i.origin, ean: i.ean || null, unit: String(i.unit).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'UN',
-      qty, unitPrice: priceC / 100, total: totalC / 100, totalCents: totalC, cfop, csosn, pisCst: pis, cofinsCst: cofins }
+    let normalTaxes = null
+    if (normal && Number.isFinite(totalC) && totalC > 0) {
+      const r = computeItemTaxes({ item: i, baseC: totalC, company, interstate, fromUf: coState, toUf: addr.state, nm })
+      for (const m of r.problems) add('itens', m)
+      normalTaxes = r.taxes
+    }
+    return { code: String(i.code), description: i.description, ncm, cest, origin: i.origin, ean: i.ean || null, unit: String(i.unit).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'UN',
+      qty, unitPrice: priceC / 100, total: totalC / 100, totalCents: totalC, cfop, csosn: normal ? null : csosn,
+      pisCst: normalTaxes ? normalTaxes.pis.cst : pis, cofinsCst: normalTaxes ? normalTaxes.cofins.cst : cofins, normalTaxes }
   })
   const sumC = items.reduce((s, i) => s + (Number.isFinite(i.totalCents) ? i.totalCents : 0), 0)
   const totalC = toCents(p.total)
@@ -128,6 +142,7 @@ export function validateInvoicePayload(input, company) {
     model: 'nfe',
     orderId: p.orderId == null ? null : String(p.orderId), total: sumC / 100, totalCents: sumC, interstate, note: p.note || '',
     payment: p.payment ?? null,
+    ...(normal ? { taxTotals: sumTaxes(items) } : {}),     // centavos; vNF = vProd + vIPI
     issuer: company ? { cnpj: digits(company.cnpj), name: company.legalName, regime: company.taxRegime } : null,
     buyer: { name: p.buyer.name, document: doc, email: p.buyer.email || null, ieIndicator: ie, stateRegistration: p.buyer.stateRegistration || null, address: addr },
     items,
@@ -173,7 +188,7 @@ export function validateServiceInvoicePayload(input, company) {
   const p = parsed.data
   if (!company) add('empresa', 'Empresa emitente não encontrada.')
   else {
-    if (!['simples', 'mei'].includes(company.taxRegime)) add('empresa', `Regime "${company.taxRegime}" não suportado nesta versão (só Simples Nacional/MEI).`)
+    if (!['simples', 'mei', 'presumido', 'real'].includes(company.taxRegime)) add('empresa', `Regime "${company.taxRegime}" não suportado.`)
     const issuer = digits(p.issuer?.cnpj)
     if (issuer && issuer !== digits(company.cnpj)) add('empresa', 'O CNPJ emitente do payload difere da empresa selecionada.')
   }
@@ -212,9 +227,19 @@ export function validateServiceInvoicePayload(input, company) {
 }
 
 /* ── cadastro de empresa ── */
+const cst2 = z.string().regex(/^\d{2}$/)
+const nfeNormalSchema = z.object({
+  icmsCst: cst2.optional(), icmsRate: z.coerce.number().min(0).max(40).optional(), icmsRateInterstate: z.coerce.number().min(0).max(25).optional(),
+  icmsBaseReduction: z.coerce.number().min(0).max(100).optional(),
+  ipiCst: cst2.optional(), ipiRate: z.coerce.number().min(0).max(400).optional(), ipiEnq: z.string().regex(/^\d{3}$/).optional(),
+  pisCst: cst2.optional(), pisRate: z.coerce.number().min(0).max(10).optional(), cofinsCst: cst2.optional(), cofinsRate: z.coerce.number().min(0).max(20).optional(),
+  ibsCbs: z.object({ cst: z.string().regex(/^\d{3}$/).optional(), classification: z.string().regex(/^\d{6}$/).optional(),
+    cbsRate: z.coerce.number().min(0).max(30).optional(), ibsStateRate: z.coerce.number().min(0).max(30).optional(), ibsCityRate: z.coerce.number().min(0).max(30).optional() }).strict().optional(),
+}).strict()
+
 const companySchema = z.object({
   cnpj: z.union([z.string(), z.number()]), legalName: z.string().trim().min(2).max(200), tradeName: z.string().trim().max(200).optional().nullable(),
-  taxRegime: z.enum(['simples', 'mei']).default('simples'),
+  taxRegime: z.enum(['simples', 'mei', 'presumido', 'real']).default('simples'),
   stateRegistration: z.string().trim().max(30).optional().nullable(), email: z.string().trim().max(200).optional().nullable(),
   address: addressSchema.partial({ number: true, complement: true }).optional(),
   provider: z.string().trim().min(1).max(30).default('spedy'),
@@ -224,7 +249,8 @@ const companySchema = z.object({
   productionEnabled: z.boolean().default(false),
   config: z.object({ pisCst: z.string().regex(/^\d{2}$/).optional(), cofinsCst: z.string().regex(/^\d{2}$/).optional(),
     defaultPaymentMethod: z.enum(PAYMENT_METHODS).optional(),
-    nfse: nfseServiceSchema.optional() }).default({}),          // padrões da NFS-e (item LC 116, código municipal, ISS…)
+    nfse: nfseServiceSchema.optional(),
+    nfe: nfeNormalSchema.optional() }).default({}),          // padrões da NF-e no regime normal (ICMS, IPI, PIS/COFINS, IBS/CBS) — ver taxes.js          // padrões da NFS-e (item LC 116, código municipal, ISS…)
 })
 
 export const normEnvironment = (e) => {
