@@ -33,6 +33,7 @@ const cst = (re, m) => opt(z.coerce.string().regex(re, m))
 const taxes = {
   csosn: cst(/^(101|102|103|201|202|203|300|400|500|900)$/, 'CSOSN inválido.'),
   icmsCst: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS deve ser 00, 20, 40, 41, 50 ou 60.'), icmsRate: rate, icmsBaseReduction: rate,
+  icmsCstInterstate: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS interestadual deve ser 00, 20, 40, 41, 50 ou 60.'),   // vazio = igual ao interno, que então precisa ser 00
   ipiCst: cst(/^(5[0-5]|99)$/, 'CST de IPI de saída deve ser 50 a 55 ou 99.'), ipiRate: rate, ipiEnq: cst(/^\d{3}$/, 'Enquadramento do IPI tem 3 dígitos.'),
   pisCst: cst(/^\d{2}$/, 'CST de PIS tem 2 dígitos.'), pisRate: rate, cofinsCst: cst(/^\d{2}$/, 'CST de COFINS tem 2 dígitos.'), cofinsRate: rate,
   ibsCbs: z.object({ cst: cst(/^\d{3}$/, 'CST de IBS/CBS tem 3 dígitos.'), classification: cst(/^\d{6}$/, 'cClassTrib tem 6 dígitos.') }).strict().optional(),
@@ -50,6 +51,16 @@ export const profileSchema = z.object({
   }).strict(),
 }).strict()
 
+/** Regra geral + exceção. A exceção que troca o CST de ICMS não herda o CST interestadual da regra geral: seria de outro tratamento. */
+export function mergeRule(nfe, x) {
+  if (!x) return nfe
+  const { ncm: _n, note: _t, ...o } = Object.fromEntries(Object.entries(x).filter(([, v]) => v !== undefined))
+  const ibsCbs = { ...nfe.ibsCbs, ...o.ibsCbs }
+  return { ...nfe, ...(o.icmsCst ? { icmsCstInterstate: undefined } : {}), ...o, ...(Object.keys(ibsCbs).length ? { ibsCbs } : {}) }
+}
+/** Exceção que vale para o NCM: a de mais dígitos. */
+export const exceptionFor = (rules, ncm) => rules.ncm.filter((x) => ncm.startsWith(x.ncm)).sort((a, b) => b.ncm.length - a.ncm.length)[0] ?? null
+
 /** Problemas que impedem a aprovação (rascunho pode ficar incompleto). */
 export function approvalProblems(p) {
   const out = [], normal = isNormalRegime(p.regime), { nfe, operations, ncm } = p.rules
@@ -63,15 +74,17 @@ export function approvalProblems(p) {
     if (o.cfopInterstate && o.cfopInterstate[0] !== first[1]) out.push(`${label}: o CFOP interestadual começa com ${first[1]}.`)
   }
   const seen = new Set()
-  for (const [where, r, whole] of [['Regra geral', nfe, true], ...ncm.map((n) => [`NCM ${n.ncm}`, { ...nfe, ...n, ibsCbs: { ...nfe.ibsCbs, ...n.ibsCbs } }, false])]) {
+  for (const [where, r, whole] of [['Regra geral', nfe, true], ...ncm.map((n) => [`NCM ${n.ncm}`, mergeRule(nfe, n), false])]) {
     if (!whole) { const c = where.slice(4); if (seen.has(c)) out.push(`${where}: exceção repetida.`); seen.add(c) }
     if (normal) {
       if (r.csosn) out.push(`${where}: CSOSN é só para Simples e MEI.`)
       if (!r.icmsCst) out.push(`${where}: informe o CST de ICMS.`)
       if (['00', '20'].includes(r.icmsCst) && r.icmsRate == null) out.push(`${where}: informe a alíquota interna de ICMS.`)
-      if (r.icmsCst === '20' && !(r.icmsBaseReduction > 0 && r.icmsBaseReduction < 100)) out.push(`${where}: CST 20 exige o percentual de redução da base.`)
+      if (r.icmsCst && r.icmsCst !== '00' && !r.icmsCstInterstate && operations.some((o) => o.cfopInterstate)) out.push(`${where}: informe o CST de ICMS interestadual, porque o interno não é 00.`)
+      if (p.regime === 'real' && (!r.pisCst || !r.cofinsCst || (['01', '02'].includes(r.pisCst) && r.pisRate == null) || (['01', '02'].includes(r.cofinsCst) && r.cofinsRate == null))) out.push(`${where}: no Lucro Real, informe CST e alíquota de PIS e COFINS.`)
+      if ([r.icmsCst, r.icmsCstInterstate].includes('20') && !(r.icmsBaseReduction > 0 && r.icmsBaseReduction < 100)) out.push(`${where}: CST 20 exige o percentual de redução da base.`)
     } else {
-      if (r.icmsCst) out.push(`${where}: CST de ICMS é só para o regime normal; use CSOSN.`)
+      if (r.icmsCst || r.icmsCstInterstate) out.push(`${where}: CST de ICMS é só para o regime normal; use CSOSN.`)
       if (!r.csosn) out.push(`${where}: informe o CSOSN.`)
     }
     if (['50', '99'].includes(r.ipiCst) && r.ipiRate == null) out.push(`${where}: informe a alíquota de IPI.`)

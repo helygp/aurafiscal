@@ -11,6 +11,7 @@
  *   GET  /v1/usage?from&to                     metering do tenant
  *   GET  /v1/base · /v1/base/ncm?q · /v1/base/ncm/:code · /v1/base/cest?ncm · /v1/base/cnae?q   base fiscal pública, por data (?date=)
  *   GET  /v1/profiles · /v1/profiles/match?cnae&uf&regime&date                    perfis fiscais aprovados
+ *   POST /v1/taxes/calculate                   fatos da venda → CFOP, CST/CSOSN, alíquotas e valores, pelo perfil aprovado
  *   /admin/                                    tela de gestão (login próprio; desligada sem AURAFISCAL_ADMIN_USERS)
  *   POST /v1/webhooks/:provider                público; autenticado por assinatura HMAC (Standard Webhooks)
  *   POST /v1/integrations/aurapay/webhook      público; X-AuraPay-Signature. Assinatura paga ⇒ NFS-e da AuraWorx
@@ -36,7 +37,7 @@ function fixedWindow({ max, windowMs, keyFn, now = () => Date.now() }) {
 const ID_RE = /^[\w-]{1,64}$/
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 
-export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling, base, profiles, adminAuth }) {
+export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling, base, profiles, engine, adminAuth }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
@@ -122,6 +123,7 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
   v1.get('/base/cnae', wrap(async (req, res) => { res.json(await base.search('cnae', req.query)) }))
   v1.get('/profiles', wrap(async (_req, res) => { res.json({ profiles: await profiles.listPublic() }) }))
   v1.get('/profiles/match', wrap(async (req, res) => { res.json(await profiles.match(req.query)) }))
+  v1.post('/taxes/calculate', wrap(async (req, res) => { res.json(await engine.calculate(req.body)) }))
   app.use('/v1', v1)
 
   app.use((_req, res) => res.status(404).json({ error: 'Rota não encontrada.', code: 'not_found' }))

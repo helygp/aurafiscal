@@ -46,7 +46,7 @@ src/
   webhooks.js      verificação Standard Webhooks (HMAC-SHA256, timestamp, rotação)
   log.js           logger JSON com máscara de segredos
   migrate.js       runner de migrations aditivas (checksum, advisory lock)
-  base/            base fiscal pública com vigência (sources · versioning · service) e perfis por ramo (profiles)
+  base/            base fiscal pública com vigência (sources · versioning · service), perfis por ramo (profiles) e motor de regras (engine)
   admin/           tela de gestão: login, API da tela e página estática (public/)
   gateways/        index (interface comum) · spedy · mock · secondary (stub)
   repo/            index (contrato) · pg · memory
@@ -343,12 +343,12 @@ node services/api/scripts/test-fiscal-aurafiscal.mjs   # sem banco, sem rede ext
 | **F2** (#373 — código pronto) | Adapter `aurafiscal` no ERP (mesmo contrato) + flag por tenant `fiscal_backend=direct\|aurafiscal`; conexão e aba "Backend fiscal" no ERP | Tenant `staging2` emite no sandbox (gateway `mock`, depois Spedy) via AuraFiscal; `direct` segue intacto; rollback = trocar a flag |
 | **F3** | Container + Traefik + banco em staging2; webhook público; Spedy sandbox ponta a ponta com CNPJ+A1 reais de teste; metering e alertas (notas presas, 429, falhas de webhook) | Ciclo completo: emitir, webhook, cancelar, CC-e, PDF/XML no sandbox |
 | **F4** | Produção para o 1º tenant (fastmalhas): `productionEnabled`, runbook, backup do schema; gateway **secundário** (NFE.io ou PlugNotas) para contingência; liberação manual de nota presa; reprocessamento de webhooks `failed` | 1ª NF-e real; simulação de queda do Spedy |
-| **F6** (decisão do Hely, 23/12/2026) | **Fonte de verdade fiscal**: (1) base pública versionada por vigência (NCM Siscomex, TIPI, CEST/ST Confaz 142/2018, alíquotas ICMS por UF, MVA, CFOP, cClassTrib IBS/CBS); (2) motor de regras: o chamador manda fatos (emitente, destinatário, NCM, origem, operação, valores) e recebe CFOP/CST/alíquotas; (3) **perfis por ramo/setor** (CNAE + UF + regime → pacote de regras) que o Aura Platform consulta e carrega como padrão, com as exceções de cada cliente aprovadas pelo contador; o AuraFiscal **não** mantém cadastro de empresas, só o vínculo mínimo CNPJ ↔ credencial do provedor (A1 fica no provedor) e recebe os dados da empresa em cada nota (decisão do Hely, 24/12/2026); (4) crítica pré-emissão e análise de divergências (emitidas e de entrada). O ERP e os demais produtos mandam só fatos do negócio; validação local vira ajuda de tela | Ordem: base pública (NCM, TIPI, CEST) e perfis **(feito, ver acima)** → motor de regras → rota de crítica |
+| **F6** (decisão do Hely, 23/12/2026) | **Fonte de verdade fiscal**: (1) base pública versionada por vigência (NCM Siscomex, TIPI, CEST/ST Confaz 142/2018, alíquotas ICMS por UF, MVA, CFOP, cClassTrib IBS/CBS); (2) motor de regras: o chamador manda fatos (emitente, destinatário, NCM, origem, operação, valores) e recebe CFOP/CST/alíquotas; (3) **perfis por ramo/setor** (CNAE + UF + regime → pacote de regras) que o Aura Platform consulta e carrega como padrão, com as exceções de cada cliente aprovadas pelo contador; o AuraFiscal **não** mantém cadastro de empresas, só o vínculo mínimo CNPJ ↔ credencial do provedor (A1 fica no provedor) e recebe os dados da empresa em cada nota (decisão do Hely, 24/12/2026); (4) crítica pré-emissão e análise de divergências (emitidas e de entrada). O ERP e os demais produtos mandam só fatos do negócio; validação local vira ajuda de tela | Ordem: base pública (NCM, TIPI, CEST) e perfis **(feito)** → motor de regras **(feito para vendas; falta o ERP consumir)** → rota de crítica |
 | **F5** | Produto: cobrança por nota (metering → AuraPay), painel multi-tenant, onboarding de empresa/certificado, NFC-e/NFS-e, inutilização, relatórios, regime normal | Venda para tenants além do ERP |
 
 ## Base fiscal pública e perfis por ramo (F6, 1ª entrega)
 
-Referência única para todos os produtos Aura: sem `tenant_slug` e sem dado de empresa. Motor de regras, crítica e divergências ficam para depois.
+Referência única para todos os produtos Aura: sem `tenant_slug` e sem dado de empresa. O motor de regras usa esses perfis (seção abaixo). Crítica e divergências ficam para depois.
 
 **Fontes** (`src/base/sources.js`): NCM do Siscomex (reserva: BrasilAPI), TIPI da Receita, CEST do Confaz (Convênio 142/2018) e CNAE do IBGE.
 O serviço baixa sozinho; se um site estiver fora do ar, dá para enviar o arquivo original pela tela.
@@ -368,10 +368,38 @@ com nome e data de quem aprovou. Aprovado não se edita: nova versão encerra a 
 | `GET /v1/base/ncm?q` · `GET /v1/base/cnae?q` | Busca por código ou descrição |
 | `GET /v1/base/cest?ncm` | CEST que citam o NCM (não significa que há ST: isso é de cada estado) |
 | `GET /v1/base` | Situação de cada tabela |
+| `POST /v1/taxes/calculate` | Impostos de uma venda. Ver [Motor de regras](#motor-de-regras-f6-post-v1taxescalculate) |
 
 **Tela**: `/admin/`. Cada pessoa tem login próprio, com papel `admin` (tudo) ou `contador` (cria, edita e aprova perfis, mas não carrega tabelas).
 Gere a entrada com `node src/admin/auth.js <email> "<nome>" <admin|contador>` (pede a senha) e junte numa lista JSON em `AURAFISCAL_ADMIN_USERS`.
 No primeiro start entra um perfil modelo em rascunho (fabricante de calçados, SP, Presumido) com os valores da NF-e de teste, para o contador conferir.
+
+## Motor de regras (F6): `POST /v1/taxes/calculate`
+
+O chamador manda só os fatos da venda; o serviço devolve CFOP, CST/CSOSN, alíquotas e valores por item, a partir do perfil **aprovado** do ramo
+(rascunho nunca calcula: `404 no_profile`). Não grava nada. O cálculo é o mesmo da emissão (`taxes.js`).
+
+```jsonc
+{ "date": "2026-12-28",                       // opcional, padrão hoje
+  "operation": "venda_producao",              // ou venda_revenda; pode vir no item, que prevalece
+  "issuer": { "cnae": "1539400", "uf": "SP", "regime": "presumido" },
+  "buyer": { "uf": "PR", "ieIndicator": 1, "finalConsumer": false },   // finalConsumer: padrão true só para ieIndicator 9
+  "items": [ { "code": "SKU1", "ncm": "64039990", "origin": 0, "total": 300, "cest": "…" } ] }   // cest e operation opcionais
+```
+
+Resposta: `profile` (id, versão e aprovação, para guardar junto da nota), `items[]` com `cfop`, `csosn`, `cest`, `taxes`, `amounts` e a exceção usada (`rule`),
+`totals` e `alerts`. `items[].taxes` e `isFinalCustomer` já estão no formato de `POST /v1/invoices`: copiando os dois, a nota sai com os mesmos centavos.
+
+- **422 `not_covered`**: alguma regra falta. Vem `problems[]` com o item e o motivo, e nada é calculado. **422 `invalid_facts`**: dado ausente ou inválido.
+- **`alerts`** não bloqueiam: IPI do perfil diferente da TIPI, NCM que aparece na lista do CEST, IPI na revenda, tabela NCM não carregada.
+- **CFOP** vem do perfil. O motor só troca pelo que o próprio CFOP define: 6101→6107 e 6102→6108 (não contribuinte de outro estado), 5102→5405 (ICMS já retido por ST).
+- **ICMS interestadual**: 4%, 7% ou 12% pela origem e pelos estados. Se o CST interno não for 00, o perfil precisa dizer o interestadual (`icmsCstInterstate`), porque redução e isenção costumam valer só dentro do estado.
+- **IPI na base do ICMS** quando o comprador é consumidor final. Vale também na emissão, que aceita `payload.isFinalCustomer`.
+- **IBS/CBS por data**: CBS 0,9% e IBS 0,1% em 2026; CBS 10,4% e IBS 0,05% + 0,05% de 01/01 a 28/02/2027, ainda como teste, fora do total ([comunicado RFB/CGIBS](https://www.gov.br/fazenda/pt-br/canais_atendimento/imprensa/notas-conjuntas/comite-gestor-do-IBS-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria)).
+
+**Ainda não coberto (recusa com o motivo)**: datas a partir de 01/03/2027 (CBS cobrada, fim de PIS/COFINS), DIFAL na venda a não contribuinte de outro estado,
+cálculo de ST (CSOSN 201 a 203), crédito do Simples (CSOSN 101), IBS/CBS com CST diferente de 000, operações que não são venda, frete e desconto.
+**Não verificado pelo motor**: FCP nas vendas internas. **Conferir com o contador**: se PIS/COFINS deve excluir o ICMS da base (hoje usa o valor cheio, como na nota de teste).
 
 ## Assinatura paga no AuraPay ⇒ NFS-e da AuraWorx
 

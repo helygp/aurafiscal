@@ -11,8 +11,9 @@
  *   IPI    só vai se a empresa ou o item informar o CST (indústria). CST 50 (saída tributada) e 99 calculam; 51–55 vão com valor zero.
  *          O IPI soma no total da nota (vNF = vProd + vIPI).
  *   PIS/COFINS  Presumido = cumulativo: CST 01, 0,65% e 3%. Lucro Real (não cumulativo: 1,65% e 7,6%) só por configuração.
- *   IBS/CBS (reforma tributária, NT 2025.002): obrigatório no regime normal desde 03/08/2026. Em 2026 é ano-teste: CST 000,
- *          cClassTrib 000001, CBS 0,9% e IBS UF 0,1% / Mun 0%, só informativo (não soma no vNF).
+ *          Venda a consumidor final: o IPI entra na base do ICMS (CF, art. 155, § 2º, XI, só exclui entre contribuintes, para revenda ou indústria).
+ *   IBS/CBS (reforma tributária, NT 2025.002): obrigatório no regime normal desde 03/08/2026. Período de teste até 28/02/2027: CST 000,
+ *          cClassTrib 000001, só informativo (não soma no vNF). Alíquotas pela data da nota, em ibsCbsRates.
  *          Base (vBC) = vProd − vDesc + vFrete + vSeg + vOutro − vICMS − vPIS − vCOFINS (exclusões da LC 214 na transição).
  *
  * VALIDAR COM O CONTADOR: alíquota interna de ICMS por NCM, IPI da TIPI e cClassTrib de cada produto.
@@ -35,34 +36,29 @@ const PIS_CALC = ['01', '02']
 export const DEFAULTS = {
   pisCst: '01', pisRate: 0.65, cofinsCst: '01', cofinsRate: 3,          // Lucro Presumido (cumulativo)
   ipiEnq: '999',
-  ibsCbs: { cst: '000', classification: '000001', cbsRate: 0.9, ibsStateRate: 0.1, ibsCityRate: 0 },
+  ibsCbs: { cst: '000', classification: '000001' },
 }
+
+/**
+ * Alíquotas de destaque por data. Em 2027 valem as reais: CBS 10,4% (Res. Senado 61/2026, 10,5% menos 0,1) e IBS 0,1% (LC 214/2025, arts. 343, 344 e 347).
+ * O adiamento da cobrança para 01/03/2027 não adiou o destaque (comunicado conjunto RFB/CGIBS de 23/12/2026).
+ */
+export const ibsCbsRates = (date) => (date < '2027-01-01' ? { cbsRate: 0.9, ibsStateRate: 0.1, ibsCityRate: 0 } : { cbsRate: 10.4, ibsStateRate: 0.05, ibsCityRate: 0.05 })
 
 const s2 = (v) => (v == null || v === '' ? undefined : String(v).padStart(2, '0'))
 
 /**
  * Calcula os tributos de um item. `baseC` = valor do item em centavos (vProd − desconto + frete, já rateados).
+ * `finalConsumer`: soma o IPI na base do ICMS. `date` (AAAA-MM-DD): escolhe as alíquotas de IBS/CBS.
  * @returns { taxes, problems[] }
  */
-export function computeItemTaxes({ item, baseC, company, interstate, fromUf, toUf, nm }) {
+export function computeItemTaxes({ item, baseC, company, interstate, fromUf, toUf, nm, date, finalConsumer = false }) {
   const cfg = company?.config?.nfe ?? {}
   const t = item.taxes ?? {}
   const problems = []
   const add = (m) => problems.push(`${nm}: ${m}`)
 
-  /* ICMS */
-  const icmsCst = s2(t.icms?.cst ?? cfg.icmsCst ?? '00')
-  let icms = { cst: icmsCst, base: 0, rate: 0, amount: 0, reduction: 0 }
-  if (ICMS_CALC.includes(icmsCst)) {
-    const rate = t.icms?.rate ?? (interstate ? (cfg.icmsRateInterstate ?? interstateIcmsRate(fromUf, toUf, item.origin)) : cfg.icmsRate)
-    if (rate == null) add('alíquota interna de ICMS não configurada (config.nfe.icmsRate da empresa ou taxes.icms.rate do item).')
-    const reduction = icmsCst === '20' ? Number(t.icms?.baseReduction ?? cfg.icmsBaseReduction ?? 0) : 0
-    if (icmsCst === '20' && !(reduction > 0 && reduction < 100)) add('CST 20 exige percentual de redução da base (baseReduction).')
-    const base = Math.round(baseC * (1 - reduction / 100) + 1e-7)
-    icms = { cst: icmsCst, base, rate: Number(rate ?? 0), amount: pct(base, rate), reduction }
-  } else if (!ICMS_NO_BASE.includes(icmsCst)) add(`CST de ICMS ${icmsCst} ainda não suportado (use 00, 20, 40, 41, 50 ou 60).`)
-
-  /* IPI (só indústria/equiparado) */
+  /* IPI (só indústria/equiparado); antes do ICMS porque pode entrar na base dele */
   const ipiCst = s2(t.ipi?.cst ?? cfg.ipiCst)
   let ipi = null
   if (ipiCst) {
@@ -72,6 +68,18 @@ export function computeItemTaxes({ item, baseC, company, interstate, fromUf, toU
     } else if (IPI_ZERO.includes(ipiCst)) ipi = { cst: ipiCst, enq: String(t.ipi?.enq ?? cfg.ipiEnq ?? DEFAULTS.ipiEnq), base: 0, rate: 0, amount: 0 }
     else add(`CST de IPI ${ipiCst} inválido para saída (use 50–55 ou 99).`)
   }
+
+  /* ICMS */
+  const icmsCst = s2(t.icms?.cst ?? cfg.icmsCst ?? '00')
+  let icms = { cst: icmsCst, base: 0, rate: 0, amount: 0, reduction: 0 }
+  if (ICMS_CALC.includes(icmsCst)) {
+    const rate = t.icms?.rate ?? (interstate ? (cfg.icmsRateInterstate ?? interstateIcmsRate(fromUf, toUf, item.origin)) : cfg.icmsRate)
+    if (rate == null) add('alíquota interna de ICMS não configurada (config.nfe.icmsRate da empresa ou taxes.icms.rate do item).')
+    const reduction = icmsCst === '20' ? Number(t.icms?.baseReduction ?? cfg.icmsBaseReduction ?? 0) : 0
+    if (icmsCst === '20' && !(reduction > 0 && reduction < 100)) add('CST 20 exige percentual de redução da base (baseReduction).')
+    const base = Math.round((baseC + (finalConsumer ? ipi?.amount ?? 0 : 0)) * (1 - reduction / 100) + 1e-7)
+    icms = { cst: icmsCst, base, rate: Number(rate ?? 0), amount: pct(base, rate), reduction }
+  } else if (!ICMS_NO_BASE.includes(icmsCst)) add(`CST de ICMS ${icmsCst} ainda não suportado (use 00, 20, 40, 41, 50 ou 60).`)
 
   /* PIS / COFINS */
   const pc = (kind) => {
@@ -83,7 +91,7 @@ export function computeItemTaxes({ item, baseC, company, interstate, fromUf, toU
   const pis = pc('pis'), cofins = pc('cofins')
 
   /* IBS / CBS */
-  const ic = { ...DEFAULTS.ibsCbs, ...(cfg.ibsCbs ?? {}), ...(t.ibsCbs ?? {}) }
+  const ic = { ...DEFAULTS.ibsCbs, ...ibsCbsRates(date), ...(cfg.ibsCbs ?? {}), ...(t.ibsCbs ?? {}) }
   if (!/^\d{3}$/.test(String(ic.cst))) add('CST de IBS/CBS deve ter 3 dígitos.')
   if (!/^\d{6}$/.test(String(ic.classification))) add('cClassTrib de IBS/CBS deve ter 6 dígitos.')
   const ibsBase = Math.max(0, baseC - icms.amount - pis.amount - cofins.amount)

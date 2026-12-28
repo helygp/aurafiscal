@@ -6,6 +6,7 @@
  */
 import { z } from 'zod'
 import { isNormalRegime, computeItemTaxes, sumTaxes } from './taxes.js'
+import { todaySP } from './base/versioning.js'
 
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
 export const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100 + (n >= 0 ? 1e-7 : -1e-7)) : NaN }
@@ -54,6 +55,7 @@ const payloadSchema = z.object({
     ieIndicator: z.coerce.number().int(), stateRegistration: z.string().optional().nullable(), address: addressSchema }).passthrough(),
   items: z.array(itemSchema).min(1).max(990),
   payment: z.object({ method: z.enum(PAYMENT_METHODS) }).optional().nullable(),
+  isFinalCustomer: z.boolean().optional(),                      // padrão: só o não contribuinte (ieIndicator 9)
 }).passthrough()
 
 const path = (p) => p.map((x) => (typeof x === 'number' ? `[${x + 1}]` : x)).join('.')
@@ -62,7 +64,7 @@ const path = (p) => p.map((x) => (typeof x === 'number' ? `[${x + 1}]` : x)).joi
  * Valida o payload canônico contra a empresa emitente. Devolve { ok, problems, payload }.
  * `payload` normalizado (dígitos, UF maiúscula, CST de PIS/COFINS resolvido por item) — é ele que vai ao gateway.
  */
-export function validateInvoicePayload(input, company) {
+export function validateInvoicePayload(input, company, { date = todaySP() } = {}) {
   if (input && typeof input === 'object' && input.model != null && input.model !== 'nfe') {
     if (input.model === 'nfse') return validateServiceInvoicePayload(input, company)
     return { ok: false, problems: [{ scope: 'payload', message: `model deve ser "nfe" ou "nfse" (veio "${String(input.model).slice(0, 20)}").` }], payload: null }
@@ -125,7 +127,7 @@ export function validateInvoicePayload(input, company) {
     else if (qty > 0 && totalC !== Math.round(qty * priceC + 1e-7)) add('itens', `${nm}: total (${brl(totalC)}) difere de quantidade × preço (${brl(Math.round(qty * priceC + 1e-7))}).`)
     let normalTaxes = null
     if (normal && Number.isFinite(totalC) && totalC > 0) {
-      const r = computeItemTaxes({ item: i, baseC: totalC, company, interstate, fromUf: coState, toUf: addr.state, nm })
+      const r = computeItemTaxes({ item: i, baseC: totalC, company, interstate, fromUf: coState, toUf: addr.state, nm, date, finalConsumer: p.isFinalCustomer ?? ie === 9 })
       for (const m of r.problems) add('itens', m)
       normalTaxes = r.taxes
     }
@@ -142,6 +144,7 @@ export function validateInvoicePayload(input, company) {
     model: 'nfe',
     orderId: p.orderId == null ? null : String(p.orderId), total: sumC / 100, totalCents: sumC, interstate, note: p.note || '',
     payment: p.payment ?? null,
+    ...(p.isFinalCustomer === undefined ? {} : { isFinalCustomer: p.isFinalCustomer }),
     ...(normal ? { taxTotals: sumTaxes(items) } : {}),     // centavos; vNF = vProd + vIPI
     issuer: company ? { cnpj: digits(company.cnpj), name: company.legalName, regime: company.taxRegime } : null,
     buyer: { name: p.buyer.name, document: doc, email: p.buyer.email || null, ieIndicator: ie, stateRegistration: p.buyer.stateRegistration || null, address: addr },

@@ -13,6 +13,7 @@ import { createServiceAuth } from './auth.js'
 import { createApp } from './app.js'
 import { createBaseService } from './base/service.js'
 import { createProfileService } from './base/profiles.js'
+import { createEngine } from './base/engine.js'
 import { createAdminAuth } from './admin/auth.js'
 import { createAuraPayBilling, createAuraPayClient } from './integrations/aurapay.js'
 
@@ -37,9 +38,10 @@ export async function buildApp(env = process.env, overrides = {}) {
   const baseRepo = repo.kind === 'pg' ? (await import('./base/repo-pg.js')).createPgBaseRepo(repo.pool) : (await import('./base/repo-memory.js')).createMemoryBaseRepo()
   const base = createBaseService({ repo: baseRepo, logger, ...overrides.base })
   const profiles = createProfileService({ repo: baseRepo, base, today: base.today })
+  const engine = createEngine({ profiles, base })
   const adminAuth = createAdminAuth({ master: config.serviceSecret, users: config.adminUsers, secure: config.production })
-  const app = createApp({ service, auth, repo, logger, aurapayBilling, base, profiles, adminAuth })
-  return { app, base, profiles, service, config, repo, logger }
+  const app = createApp({ service, auth, repo, logger, aurapayBilling, base, profiles, engine, adminAuth })
+  return { app, base, profiles, engine, service, config, repo, logger }
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
