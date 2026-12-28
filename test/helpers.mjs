@@ -45,7 +45,7 @@ export const payloadInput = (over = {}) => ({
   ...over,
 })
 
-export async function makeEnv({ envVars = {}, limiter: limiterOpts = {}, registryOpts = {}, enableMock = true, repo, aurapayClient } = {}) {
+export async function makeEnv({ envVars = {}, limiter: limiterOpts = {}, registryOpts = {}, enableMock = true, repo, aurapayClient, baseOpts } = {}) {
   clearSecrets()
   const sim = await startSpedySim()
   const clock = { t: 1_800_000_000_000 }
@@ -57,7 +57,7 @@ export async function makeEnv({ envVars = {}, limiter: limiterOpts = {}, registr
     SPEDY_BASE_URL_SANDBOX: sim.url, SPEDY_WEBHOOK_SECRETS: WH_SECRET, AURAFISCAL_ENABLE_MOCK: enableMock ? 'true' : 'false', ...envVars }
   const config = loadConfig(env)
   const registry = defaultRegistry({ config, limiter, ...registryOpts })
-  const built = await buildApp(env, { limiter, logger, registry, ...(repo ? { repo } : {}), ...(aurapayClient ? { aurapayClient } : {}) })
+  const built = await buildApp(env, { limiter, logger, registry, ...(repo ? { repo } : {}), ...(aurapayClient ? { aurapayClient } : {}), ...(baseOpts ? { base: baseOpts } : {}) })
   const server = await new Promise((r) => { const s = built.app.listen(0, '127.0.0.1', () => r(s)) })
   const base = `http://127.0.0.1:${server.address().port}`
 
@@ -86,5 +86,5 @@ export async function makeEnv({ envVars = {}, limiter: limiterOpts = {}, registr
     return call('POST', '/v1/invoices', { tenant, headers: { 'Idempotency-Key': key }, body: { companyId, payload } })
   }
   async function close() { await new Promise((r) => { server.closeAllConnections?.(); server.close(r) }); await sim.close(); built.service.stopReconciler() }
-  return { sim, clock, sleeps, limiter, lines, config, registry, ...built, base, call, webhook, token, createCompany, emit, close }
+  return { sim, clock, sleeps, limiter, lines, config, registry, ...built, baseSvc: built.base, base, call, webhook, token, createCompany, emit, close }
 }

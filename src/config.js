@@ -1,6 +1,8 @@
 /**
  * config.js — lê o ambiente uma vez. Nada de IP fixo de banco: o host vem de env (padrão: hostname `supabase-db`).
  */
+import { parseAdminUsers } from './admin/auth.js'
+
 const bool = (v, d = false) => (v == null || v === '' ? d : /^(1|true|yes|on)$/i.test(String(v)))
 const int = (v, d) => { const n = Number.parseInt(v ?? '', 10); return Number.isFinite(n) ? n : d }
 
@@ -39,6 +41,9 @@ export function loadConfig(env = process.env) {
       maxQueue: int(env.AURAFISCAL_RATE_MAX_QUEUE, 200), maxWaitMs: int(env.AURAFISCAL_RATE_MAX_WAIT_MS, 20_000) },
     reconcileIntervalMs: int(env.AURAFISCAL_RECONCILE_MS, 60_000),
     webhookToleranceSec: int(env.AURAFISCAL_WEBHOOK_TOLERANCE_S, 300),
+    // base fiscal pública e tela de gestão (F6)
+    baseRefreshHours: int(env.AURAFISCAL_BASE_REFRESH_HOURS, production ? 24 : 0),
+    adminUsers: parseAdminUsers(env.AURAFISCAL_ADMIN_USERS),
     // assinatura paga no AuraPay ⇒ NFS-e da AuraWorx (src/integrations/aurapay.js)
     aurapay: {
       secrets: String(env.AURAPAY_WEBHOOK_SECRETS ?? '').split(',').map((s) => s.trim()).filter(Boolean),

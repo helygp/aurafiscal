@@ -9,6 +9,9 @@
  *   POST /v1/invoices/:id/refresh · /cancel {reason} (200 confirmado | 202 pendente) · /correct {text} (201 | 202)
  *   GET  /v1/invoices/:id/document?kind=pdf|xml
  *   GET  /v1/usage?from&to                     metering do tenant
+ *   GET  /v1/base · /v1/base/ncm?q · /v1/base/ncm/:code · /v1/base/cest?ncm · /v1/base/cnae?q   base fiscal pública, por data (?date=)
+ *   GET  /v1/profiles · /v1/profiles/match?cnae&uf&regime&date                    perfis fiscais aprovados
+ *   /admin/                                    tela de gestão (login próprio; desligada sem AURAFISCAL_ADMIN_USERS)
  *   POST /v1/webhooks/:provider                público; autenticado por assinatura HMAC (Standard Webhooks)
  *   POST /v1/integrations/aurapay/webhook      público; X-AuraPay-Signature. Assinatura paga ⇒ NFS-e da AuraWorx
  */
@@ -16,6 +19,7 @@ import express from 'express'
 import { HttpError } from './service.js'
 import { RateLimitError } from './limiter.js'
 import { sanitizeMessage } from './log.js'
+import { createAdminRouter } from './admin/routes.js'
 
 /** Janela fixa em memória — proteção barata do serviço (não confundir com o limitador do provedor, que é por empresa). */
 function fixedWindow({ max, windowMs, keyFn, now = () => Date.now() }) {
@@ -32,7 +36,7 @@ function fixedWindow({ max, windowMs, keyFn, now = () => Date.now() }) {
 const ID_RE = /^[\w-]{1,64}$/
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 
-export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling }) {
+export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling, base, profiles, adminAuth }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
@@ -63,6 +67,8 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
     }))
 
   app.use(express.json({ limit: '1mb' }))
+  if (adminAuth?.enabled) app.use('/admin', createAdminRouter({ adminAuth, base, profiles,
+    loginLimit: fixedWindow({ max: limits.loginPerMin ?? 10, windowMs: 60_000, keyFn: (req) => `login:${req.ip}` }) }))
   const v1 = express.Router()
   v1.use(auth.middleware)
   v1.use(fixedWindow({ max: limits.apiPerMin ?? 600, windowMs: 60_000, keyFn: (req) => `t:${req.tenant}` }))
@@ -106,6 +112,16 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
     const DATE = /^\d{4}-\d{2}-\d{2}$/
     res.json({ usage: await service.usage(req.tenant, { from: DATE.test(req.query.from ?? '') ? req.query.from : undefined, to: DATE.test(req.query.to ?? '') ? req.query.to : undefined }) })
   }))
+  /* base fiscal pública e perfis por ramo (F6): referência comum, igual para todos os tenants; só leitura */
+  v1.get('/base', wrap(async (_req, res) => {
+    res.json({ sources: (await base.status()).map(({ id, label, owner, rows, since, lastGood }) => ({ id, label, owner, rows, since, updatedAt: lastGood?.createdAt ?? null })) })
+  }))
+  v1.get('/base/ncm', wrap(async (req, res) => { res.json(await base.search('ncm', req.query)) }))
+  v1.get('/base/ncm/:code', wrap(async (req, res) => { res.json(await base.ncm(req.params.code, { date: req.query.date })) }))
+  v1.get('/base/cest', wrap(async (req, res) => { res.json(await base.cest(req.query)) }))
+  v1.get('/base/cnae', wrap(async (req, res) => { res.json(await base.search('cnae', req.query)) }))
+  v1.get('/profiles', wrap(async (_req, res) => { res.json({ profiles: await profiles.listPublic() }) }))
+  v1.get('/profiles/match', wrap(async (req, res) => { res.json(await profiles.match(req.query)) }))
   app.use('/v1', v1)
 
   app.use((_req, res) => res.status(404).json({ error: 'Rota não encontrada.', code: 'not_found' }))
