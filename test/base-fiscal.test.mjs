@@ -34,6 +34,7 @@ ${cr('59.0', '28.059.00', 'Cap&iacute;tulos 61, 62 e <br>6403', 'Cal&ccedil;ados
 ${nt('Nova redação dada ao item 60.0 do Anexo XX pelo Conv. ICMS 107/26, efeitos a partir de 01.02.27.')}${cr('60.0', '28.060.00', '1111', 'Futura')}${nt('Redação anterior dada ao item 60.0 do Anexo XX pelo Conv. ICMS 95/24, efeitos de 01.09.24. a 31.01.27')}${cr('60.0', '28.060.00', '2222', 'Atual', 1)}${nt('Redação anterior do item 60.0, sem efeitos.')}${cr('60.0', '28.060.00', '3333', 'Nunca valeu', 1)}${nt('xRedação original, efeitos até 31.08.24')}${cr('60.0', '28.060.00', '4444', 'Original', 1)}
 ${cr('61.0', '28.061.00', '5555', 'Sem nota própria')}
 ${nt('Acrescidos os itens62.1, 62.2 e 63.0 ao Anexo XX pelo Conv. ICMS 1/20, efeitos a partir de 01.03.2020.')}${cr('62.2', '28.062.02', '6666', 'Acrescida')}
+${nt('Nova redação dada ao item 99.0 do Anexo XX, efeitos a partir de 02.05.22.')}${cr('65.0', '28.065.00', '8888', 'Nota com item trocado')}${nt('Redação original, efeitos até 01.05.22')}${cr('65.0', '28.065.00', '9999', 'Sem marca verde')}
 ${nt('Revogado o item 64.0 do Anexo XX, efeitos a partir de 01.06.21.')}<tr><td>64.0</td><td>REVOGADO</td><td></td><td></td></tr>${nt('Redação original, efeitos até 31.05.21')}${cr('64.0', '28.064.00', '7777', 'Revogada', 1)}</table>
 <p>ANEXO XXVII</p><table>${cr('1', '28.059.00', '9999', 'Exceção')}</table>`
 const small = Object.fromEntries(Object.entries(SOURCES).map(([k, s]) => [k, { ...s, minRows: 1, urls: [`https://fonte.test/${k}`] }]))
@@ -74,10 +75,11 @@ describe('leitura das fontes', () => {
   })
   test('CEST: escolhe a redação válida na data e guarda as anteriores', () => {
     const r = new Map(parseCest(buf(CEST), { today: '2026-12-28' }).map((x) => [x.code, x])), one = (c) => { const x = r.get(c); return [x.description, x.validFrom, x.past.map((p) => [p.description, p.validFrom, p.validTo])] }
-    assert.deepEqual([...r.keys()], ['2805900', '2806000', '2806100', '2806202', '2806400'])
+    assert.deepEqual([...r.keys()], ['2805900', '2806000', '2806100', '2806202', '2806500', '2806400'])
     assert.deepEqual(r.get('2805900').data, { ncms: ['61', '62', '6403'], segment: '28', segmentName: 'Venda porta a porta' })
     assert.deepEqual(one('2806000'), ['Atual', '2024-09-01', [['Original', '2019-01-01', '2024-08-31']]])
     assert.deepEqual(one('2806100'), ['Sem nota própria', '2019-01-01', []]); assert.deepEqual(one('2806202'), ['Acrescida', '2020-03-01', []])
+    assert.deepEqual(one('2806500'), ['Nota com item trocado', '2022-05-02', [['Sem marca verde', '2019-01-01', '2022-05-01']]])
     assert.equal(r.get('2806400').ended, true); assert.equal(r.get('2806400').past[0].validTo, '2021-05-31')
     assert.equal(parseCest(buf(CEST), { today: '2027-02-01' }).find((x) => x.code === '2806000').description, 'Futura')
     assert.equal(noteCovers('Nova redação dos itens 1.0 a 11.0 do Anexo XVII', '3.1'), true); assert.equal(noteCovers('ao item 1.0 do Anexo 31', '31.0'), false)
@@ -125,7 +127,7 @@ function suite(name, makeRepo, opts = {}) {
     })
     test('busca por código e por palavras, sem acento e com curinga literal', async () => {
       assert.deepEqual((await base.search('ncm', { q: '6403.9' })).results.map((r) => r.code), ['64039190', '640399', '64039990'])
-      assert.deepEqual((await base.search('ncm', { q: 'COURO calcado' })).results.map((r) => r.code), ['64039190', '64039990']); assert.equal((await base.search('ncm', { q: '%%' })).results.length, 0)
+      assert.deepEqual((await base.search('ncm', { q: 'COURO de calcado' })).results.map((r) => [r.code, /couro/.test(r.heading)]), [['64039190', true], ['64039990', true]]); assert.equal((await base.search('ncm', { q: '%%' })).results.length, 0)
       await assert.rejects(base.ncm('99999999'), (e) => e.status === 404)
     })
     test('perfil: aprova, serve por CNAE/UF/regime, versiona e não deixa conflito', async () => {

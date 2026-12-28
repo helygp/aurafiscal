@@ -67,7 +67,7 @@ const TABLES = [['ncm', 'NCM'], ['cest', 'CEST'], ['cnae', 'CNAE']]
 async function pageSearch(arg, params) {
   const src = params.get('t') ?? 'ncm', date = params.get('d') || me.today, q = params.get('q') ?? ''
   const link = (o) => `#/consulta${o.code ? `/${o.code}` : ''}?${new URLSearchParams({ t: o.t ?? src, d: o.d ?? date, ...(o.q ?? q ? { q: o.q ?? q } : {}) })}`
-  const iq = h('input', { type: 'search', value: q || (arg ? fNcm(arg) : ''), placeholder: 'Código ou descrição, por exemplo 6403 ou bota de couro' }), it = select(TABLES, src), id = h('input', { type: 'date', value: date, max: me.today })
+  const iq = h('input', { type: 'search', value: q || (arg ? fNcm(arg) : ''), placeholder: 'Código ou descrição, por exemplo 6403 ou calçado de couro' }), it = select(TABLES, src), id = h('input', { type: 'date', value: date, max: me.today })
   const form = h('form', { cls: 'panel row', onsubmit: (e) => { e.preventDefault(); const next = link({ t: it.value, d: id.value || me.today, q: iq.value.trim() }); if (next === location.hash) route(); else location.hash = next } },
     field('O que procura', iq, null, 'grow'), field('Tabela', it), field('Vigente em', id), h('button', { cls: 'btn main', type: 'submit' }, 'Consultar'))
   const out = h('div', {})
@@ -78,7 +78,7 @@ async function pageSearch(arg, params) {
     const { results } = await api(`/search/${src}?${new URLSearchParams({ q, date })}`)
     if (!results.length) return out.append(h('div', { cls: 'panel empty' }, `Nada encontrado para “${q}” em ${day(date)}. Tente outra palavra, o começo do código ou confira na Base pública se a tabela já foi carregada.`))
     const cells = (r) => [h('td', {}, src === 'ncm' ? h('a', { href: link({ code: r.code }) }, code(fNcm(r.code))) : code(fmt[src](r.code))), h('td', {}, desc(r.description),
-      src === 'cest' ? h('div', { cls: 'small mut' }, 'NCM: ', r.data.ncms.map(fNcm).join(', ')) : src === 'cnae' ? h('div', { cls: 'small mut' }, r.data.division) : null)]
+      src === 'cest' ? h('div', { cls: 'small mut' }, 'NCM: ', r.data.ncms.map(fNcm).join(', ')) : src === 'cnae' ? h('div', { cls: 'small mut' }, r.data.division) : r.heading ? h('div', { cls: 'small mut' }, r.heading) : null)]
     out.append(h('div', { cls: 'panel flush' }, table(['Código', 'Descrição'], results.map((r) => (src === 'ncm' ? goRow(link({ code: r.code }), cells(r)) : h('tr', {}, cells(r)))))))
     if (results.length >= 50) out.append(h('p', { cls: 'small mut' }, 'Mostrando os 50 primeiros. Refine a busca para ver os demais.'))
   } catch (e) { out.append(problemBox(e)) }

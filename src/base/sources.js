@@ -82,17 +82,18 @@ export function noteCovers(note, item) {
 }
 export function parseCest(buf, { today }) {
   const html = buf.toString('utf8'), stop = html.search(/ANEXO\s+XXVII\b/), segments = new Map(), codes = new Map()
-  let note = ''
+  let note = '', fresh = false
   for (const tr of html.slice(0, stop < 0 ? undefined : stop).matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const cells = [...tr[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((m) => unhtml(m[1]))
     const i = cells.findIndex((c) => /^\d{2}\.\d{3}\.\d{2}$/.test(c))
     if (i < 0) {
       if (!codes.size && cells.length === 3 && /^\d{2}$/.test(cells[2]) && /[a-z]/i.test(cells[1])) segments.set(cells[2], cells[1])
-      const text = cells.join(' ').trim(); if (/reda|acresc|revog|efeitos/i.test(text)) note = text
+      const text = cells.join(' ').trim(); if (/reda|acresc|revog|efeitos/i.test(text)) { note = text; fresh = true }
       continue
     }
     if (cells.length < i + 3) continue
-    const old = /verde/i.test(tr[1]), period = old || noteCovers(note, cells[i - 1]) ? cestPeriod(note) : { from: CEST_START, to: null }
+    const old = /verde/i.test(tr[1]) || (fresh && /reda\S* (anterior|original)/i.test(note)), period = old || fresh || noteCovers(note, cells[i - 1]) ? cestPeriod(note) : { from: CEST_START, to: null }
+    fresh = false
     if (!period || (old && !period.to)) continue
     const code = digits(cells[i]), ncms = [...new Set((cells[i + 1].match(/\d[\d.]*/g) ?? []).map(digits).filter((n) => n.length >= 2 && n.length <= 8))]
     if (!codes.has(code)) codes.set(code, [])

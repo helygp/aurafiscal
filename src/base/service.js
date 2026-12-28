@@ -9,6 +9,7 @@ import { sanitizeMessage } from '../log.js'
 import { SOURCES, download, fold } from './sources.js'
 import { planLoad, todaySP, isDate } from './versioning.js'
 
+const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'em', 'com', 'para', 'por', 'ou'])
 const MAX_SHRINK = 0.2      // queda acima de 20% das linhas = download truncado até alguém confirmar
 export function createBaseService({ repo, logger, sources = SOURCES, fetchImpl, today = todaySP }) {
   const busy = new Set(); let timer = null
@@ -87,7 +88,11 @@ export function createBaseService({ repo, logger, sources = SOURCES, fetchImpl, 
     if (text.length < 2) throw new HttpError(400, 'Digite pelo menos 2 caracteres.', { code: 'short_query' })
     const isCode = /^[\d.\-/ ]+$/.test(text)
     const rows = await repo.searchEntries(source, { date: d, limit: Math.min(Math.max(Number(limit) || 50, 1), 200),
-      ...(isCode ? { prefix: digits(text) } : { words: fold(text).split(' ').filter((w) => w.length > 1), leafLength: source === 'ncm' ? 8 : undefined }) })
+      ...(isCode ? { prefix: digits(text) } : { words: fold(text).split(/[ ,;]+/).filter((w) => w.length > 1 && !STOP.has(w)), leafLength: source === 'ncm' ? 8 : undefined }) })
+    if (source === 'ncm' && rows.length) {                       // "Outros" só faz sentido junto da posição (4 dígitos)
+      const heads = new Map((await repo.getEntries('ncm', [...new Set(rows.map((r) => r.code.slice(0, 4)))], d)).map((e) => [e.code, e.description]))
+      for (const r of rows) if (r.code.length > 4) r.heading = heads.get(r.code.slice(0, 4)) ?? null
+    }
     return { source, date: d, results: rows }
   }
 
