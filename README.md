@@ -46,9 +46,13 @@ src/
   webhooks.js      verificação Standard Webhooks (HMAC-SHA256, timestamp, rotação)
   log.js           logger JSON com máscara de segredos
   migrate.js       runner de migrations aditivas (checksum, advisory lock)
+  base/            base fiscal pública com vigência (sources · versioning · service) e perfis por ramo (profiles)
+  admin/           tela de gestão: login, API da tela e página estática (public/)
   gateways/        index (interface comum) · spedy · mock · secondary (stub)
   repo/            index (contrato) · pg · memory
-migrations/001_init.sql   companies, invoices, invoice_events, webhook_deliveries, api_usage
+migrations/001_init.sql          companies, invoices, invoice_events, webhook_deliveries, api_usage
+migrations/002_regime_normal.sql companies passa a aceitar Lucro Presumido e Real
+migrations/003_base_fiscal.sql   base_loads, base_entries, fiscal_profiles
 test/*.test.mjs           node:test, Spedy SIMULADO local, relógio falso (nenhuma chamada à rede real)
 ```
 
@@ -96,6 +100,8 @@ Os testes (`tenant-isolation.test.mjs`) provam leitura, listagem, ações e webh
 | `AURAFISCAL_RECONCILE_MS` | não | `60000` | Período do reconciliador |
 | `AURAFISCAL_WEBHOOK_TOLERANCE_S` | não | `300` | Tolerância de relógio do webhook |
 | `AURAFISCAL_ALLOW_SHARED_SIGNING` | não | `false` | Ver autenticação |
+| `AURAFISCAL_ADMIN_USERS` | para a tela | — | Pessoas da tela de gestão (JSON). Vazio = tela desligada. Ver [Base fiscal](#base-fiscal-pública-e-perfis-por-ramo-f6-1ª-entrega) |
+| `AURAFISCAL_BASE_REFRESH_HOURS` | não | 24 em produção, 0 fora | De quantas em quantas horas conferir as tabelas públicas (0 = só pela tela) |
 | `LOG_LEVEL` | não | `info` | `debug\|info\|warn\|error` |
 
 Em produção o serviço **recusa subir** sem `AURAFISCAL_SERVICE_SECRET`, sem `AURAFISCAL_VAULT_KEY` ou com repositório em memória.
@@ -337,8 +343,35 @@ node services/api/scripts/test-fiscal-aurafiscal.mjs   # sem banco, sem rede ext
 | **F2** (#373 — código pronto) | Adapter `aurafiscal` no ERP (mesmo contrato) + flag por tenant `fiscal_backend=direct\|aurafiscal`; conexão e aba "Backend fiscal" no ERP | Tenant `staging2` emite no sandbox (gateway `mock`, depois Spedy) via AuraFiscal; `direct` segue intacto; rollback = trocar a flag |
 | **F3** | Container + Traefik + banco em staging2; webhook público; Spedy sandbox ponta a ponta com CNPJ+A1 reais de teste; metering e alertas (notas presas, 429, falhas de webhook) | Ciclo completo: emitir, webhook, cancelar, CC-e, PDF/XML no sandbox |
 | **F4** | Produção para o 1º tenant (fastmalhas): `productionEnabled`, runbook, backup do schema; gateway **secundário** (NFE.io ou PlugNotas) para contingência; liberação manual de nota presa; reprocessamento de webhooks `failed` | 1ª NF-e real; simulação de queda do Spedy |
-| **F6** (decisão do Hely, 23/12/2026) | **Fonte de verdade fiscal**: (1) base pública versionada por vigência (NCM Siscomex, TIPI, CEST/ST Confaz 142/2018, alíquotas ICMS por UF, MVA, CFOP, cClassTrib IBS/CBS); (2) motor de regras: o chamador manda fatos (emitente, destinatário, NCM, origem, operação, valores) e recebe CFOP/CST/alíquotas; (3) **perfis por ramo/setor** (CNAE + UF + regime → pacote de regras) que o Aura Platform consulta e carrega como padrão, com as exceções de cada cliente aprovadas pelo contador; o AuraFiscal **não** mantém cadastro de empresas, só o vínculo mínimo CNPJ ↔ credencial do provedor (A1 fica no provedor) e recebe os dados da empresa em cada nota (decisão do Hely, 24/12/2026); (4) crítica pré-emissão e análise de divergências (emitidas e de entrada). O ERP e os demais produtos mandam só fatos do negócio; validação local vira ajuda de tela | Ordem: base pública (NCM, TIPI, CEST) → motor de regras → rota de crítica |
+| **F6** (decisão do Hely, 23/12/2026) | **Fonte de verdade fiscal**: (1) base pública versionada por vigência (NCM Siscomex, TIPI, CEST/ST Confaz 142/2018, alíquotas ICMS por UF, MVA, CFOP, cClassTrib IBS/CBS); (2) motor de regras: o chamador manda fatos (emitente, destinatário, NCM, origem, operação, valores) e recebe CFOP/CST/alíquotas; (3) **perfis por ramo/setor** (CNAE + UF + regime → pacote de regras) que o Aura Platform consulta e carrega como padrão, com as exceções de cada cliente aprovadas pelo contador; o AuraFiscal **não** mantém cadastro de empresas, só o vínculo mínimo CNPJ ↔ credencial do provedor (A1 fica no provedor) e recebe os dados da empresa em cada nota (decisão do Hely, 24/12/2026); (4) crítica pré-emissão e análise de divergências (emitidas e de entrada). O ERP e os demais produtos mandam só fatos do negócio; validação local vira ajuda de tela | Ordem: base pública (NCM, TIPI, CEST) e perfis **(feito, ver acima)** → motor de regras → rota de crítica |
 | **F5** | Produto: cobrança por nota (metering → AuraPay), painel multi-tenant, onboarding de empresa/certificado, NFC-e/NFS-e, inutilização, relatórios, regime normal | Venda para tenants além do ERP |
+
+## Base fiscal pública e perfis por ramo (F6, 1ª entrega)
+
+Referência única para todos os produtos Aura: sem `tenant_slug` e sem dado de empresa. Motor de regras, crítica e divergências ficam para depois.
+
+**Fontes** (`src/base/sources.js`): NCM do Siscomex (reserva: BrasilAPI), TIPI da Receita, CEST do Confaz (Convênio 142/2018) e CNAE do IBGE.
+O serviço baixa sozinho; se um site estiver fora do ar, dá para enviar o arquivo original pela tela.
+
+**Vigência**: cada mudança fecha a versão anterior na véspera e abre outra; nada é sobrescrito. A data vem da fonte quando ela informa (NCM e CEST) e,
+na falta, é a da carga (TIPI e CNAE). O CEST já entra com o histórico que o Confaz publica, desde 01/01/2019. As demais tabelas só têm histórico a partir da 1ª carga.
+Carga com falha, com poucas linhas ou com queda acima de 20% é recusada, fica registrada e a versão anterior continua valendo.
+
+**Perfis** (`src/base/profiles.js`): CNAE (completo ou prefixo) + UF (ou todas) + regime → CFOP por operação, tributos e exceções por NCM. Ciclo rascunho → aprovado → arquivado,
+com nome e data de quem aprovou. Aprovado não se edita: nova versão encerra a anterior. `rules.nfe` usa as mesmas chaves de `config.nfe` da empresa.
+
+| Rota (token de serviço) | O que devolve |
+|---|---|
+| `GET /v1/profiles/match?cnae&uf&regime&date?` | O perfil aprovado que atende a empresa na data. Vence o CNAE mais específico e depois a UF. `404 no_profile` se não houver |
+| `GET /v1/profiles` | Perfis aprovados, sem as regras |
+| `GET /v1/base/ncm/:codigo?date?` | NCM, hierarquia, IPI (com EX), CEST e histórico. `valid` diz se o código vale na data |
+| `GET /v1/base/ncm?q` · `GET /v1/base/cnae?q` | Busca por código ou descrição |
+| `GET /v1/base/cest?ncm` | CEST que citam o NCM (não significa que há ST: isso é de cada estado) |
+| `GET /v1/base` | Situação de cada tabela |
+
+**Tela**: `/admin/`. Cada pessoa tem login próprio, com papel `admin` (tudo) ou `contador` (cria, edita e aprova perfis, mas não carrega tabelas).
+Gere a entrada com `node src/admin/auth.js <email> "<nome>" <admin|contador>` (pede a senha) e junte numa lista JSON em `AURAFISCAL_ADMIN_USERS`.
+No primeiro start entra um perfil modelo em rascunho (fabricante de calçados, SP, Presumido) com os valores da NF-e de teste, para o contador conferir.
 
 ## Assinatura paga no AuraPay ⇒ NFS-e da AuraWorx
 
