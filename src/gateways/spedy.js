@@ -102,14 +102,14 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
 
   /* Regime normal (Presumido/Real): tributos já calculados em centavos por taxes.js → reais para o provedor. */
   const R = (c) => Math.round(c) / 100
-  const invoiceTotal = (p) => (p.taxTotals ? R(Math.round(p.total * 100) + p.taxTotals.ipi) : p.total)
+  const invoiceTotal = (p) => (p.taxTotals ? R(Math.round(p.total * 100) + p.taxTotals.added) : p.total)
   function normalItemTaxes(i) {
     const t = i.normalTaxes
     const icms = { origin: Number(i.origin), cst: Number(t.icms.cst) }
     if (t.icms.base > 0) Object.assign(icms, { baseTaxModality: 3, baseTax: R(t.icms.base), rate: t.icms.rate, amount: R(t.icms.amount),
       ...(t.icms.reduction ? { baseTaxReduction: t.icms.reduction } : {}) })   // modBC 3 = valor da operação
     const pc = (x) => ({ cst: Number(x.cst), ...(x.base > 0 ? { baseTax: R(x.base), rate: x.rate, amount: R(x.amount) } : {}) })
-    const out = { icms, pis: pc(t.pis), cofins: pc(t.cofins),
+    const out = { icms, ...(t.pis ? { pis: pc(t.pis), cofins: pc(t.cofins) } : {}),      // desde 01/03/2027 o grupo não vai nem zerado (SPD008)
       ibsCbs: { cst: Number(t.ibsCbs.cst), classification: Number(t.ibsCbs.classification), baseTax: R(t.ibsCbs.base),
         ibsStateRate: t.ibsCbs.ibsStateRate, ibsStateAmount: R(t.ibsCbs.ibsStateAmount), ibsCityRate: t.ibsCbs.ibsCityRate, ibsCityAmount: R(t.ibsCbs.ibsCityAmount),
         ibsAmount: R(t.ibsCbs.ibsAmount), cbsRate: t.ibsCbs.cbsRate, cbsAmount: R(t.ibsCbs.cbsAmount) } }
@@ -119,8 +119,8 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
   function normalTotals(p) {
     const z = p.taxTotals
     return { productAmount: p.total, invoiceAmount: invoiceTotal(p), icmsBaseTax: R(z.icmsBase), icmsAmount: R(z.icms), ipiAmount: R(z.ipi),
-      pisAmount: R(z.pis), cofinsAmount: R(z.cofins), ibsCbsBaseTax: R(z.ibsCbsBase), ibsStateAmount: R(z.ibsState), ibsCityAmount: R(z.ibsCity),
-      ibsAmount: R(z.ibs), cbsAmount: R(z.cbs), amountIncludesIbsCbs: false }      // 2026–: IBS/CBS informativo, fora do vNF
+      ...(p.items.some((i) => i.normalTaxes?.pis) ? { pisAmount: R(z.pis), cofinsAmount: R(z.cofins) } : {}), ibsCbsBaseTax: R(z.ibsCbsBase), ibsStateAmount: R(z.ibsState), ibsCityAmount: R(z.ibsCity),
+      ibsAmount: R(z.ibs), cbsAmount: R(z.cbs), amountIncludesIbsCbs: false }      // o preço do item vai sem IBS/CBS; desde 01/03/2027 o Spedy soma os dois ao total
   }
 
   /** Corpo da NF-e (CreateProductInvoiceDto). Pura: testável sem rede. */

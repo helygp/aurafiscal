@@ -11,12 +11,12 @@
 import { z } from 'zod'
 import { HttpError } from '../service.js'
 import { toCents } from '../validate.js'
-import { computeItemTaxes, sumTaxes, isNormalRegime, DEFAULTS } from '../taxes.js'
+import { computeItemTaxes, sumTaxes, isNormalRegime, isCharged, periodProblem, DEFAULTS } from '../taxes.js'
 import { OPERATIONS, REGIMES, UFS, exceptionFor, mergeRule } from './profiles.js'
 import { isDate } from './versioning.js'
 
-/** Janela coberta: início do IBS/CBS na nota até a véspera da cobrança (fim de PIS/COFINS, IPI quase todo a zero, novo total da nota). */
-const COVERED = { from: '2026-01-01', to: '2027-02-28' }
+/** Início do IBS/CBS na nota. O fim da janela e as regras da cobrança (01/03/2027) estão em taxes.js. */
+const COVERED_FROM = '2026-01-01'
 const SALES = ['venda_producao', 'venda_revenda']
 const NON_TAXPAYER_CFOP = { 6101: '6107', 6102: '6108' }
 const DOOR_TO_DOOR = '28'                                // segmento do CEST que só vale para venda porta a porta
@@ -85,14 +85,14 @@ export function decideItem({ item, profile, op, date, fromUf, toUf, nonTaxpayer,
       if (want != null && (t.nt || (t.rate !== want && !t.exRates?.includes(want)))) alerts.push(`IPI do perfil: ${pctText(want)}. Na TIPI, o NCM ${item.ncm} está ${t.nt ? 'como não tributado' : `com ${pctText(t.rate)}`}.`)
     }
     if (!problems.length) {
-      const out = computeItemTaxes({ item: { origin: item.origin, taxes: { icms: { cst: icmsCst, ...(icmsCst === '20' ? { baseReduction: r.icmsBaseReduction } : {}) } } }, baseC: toCents(item.total),
+      const out = computeItemTaxes({ item: { origin: item.origin, ncm: item.ncm, taxes: { icms: { cst: icmsCst, ...(icmsCst === '20' ? { baseReduction: r.icmsBaseReduction } : {}) } } }, baseC: toCents(item.total),
         company: { config: { nfe: r } }, interstate, fromUf, toUf, nm: 'Tributos', date, finalConsumer })
       problems.push(...out.problems); computed = out.taxes
-      for (const k of ['pis', 'cofins']) if (r[`${k}Rate`] > 0 && !computed[k].rate) problems.push(`O perfil tem alíquota de ${k.toUpperCase()}, mas o CST ${computed[k].cst} não é calculado.`)
+      for (const k of ['pis', 'cofins']) if (computed[k] && r[`${k}Rate`] > 0 && !computed[k].rate) problems.push(`O perfil tem alíquota de ${k.toUpperCase()}, mas o CST ${computed[k].cst} não é calculado.`)
       const { icms, ipi, pis, cofins, ibsCbs } = computed
       // mesmo formato de items[].taxes em POST /v1/invoices
-      taxes = { icms: { cst: icms.cst, rate: icms.rate, ...(icms.reduction ? { baseReduction: icms.reduction } : {}) }, ...(ipi ? { ipi: { cst: ipi.cst, rate: ipi.rate, enq: ipi.enq } } : {}),
-        pis: { cst: pis.cst, rate: pis.rate }, cofins: { cst: cofins.cst, rate: cofins.rate },
+      taxes = { icms: { cst: icms.cst, rate: icms.rate, ...(icms.reduction ? { baseReduction: icms.reduction } : {}), ...(isCharged(date) && icms.base ? { baseIncludesIbsCbs: r.icmsBaseIncludesIbsCbs } : {}) }, ...(ipi ? { ipi: { cst: ipi.cst, rate: ipi.rate, enq: ipi.enq } } : {}),
+        ...(pis ? { pis: { cst: pis.cst, rate: pis.rate }, cofins: { cst: cofins.cst, rate: cofins.rate } } : {}),
         ibsCbs: { cst: ibsCbs.cst, classification: ibsCbs.classification, cbsRate: ibsCbs.cbsRate, ibsStateRate: ibsCbs.ibsStateRate, ibsCityRate: ibsCbs.ibsCityRate } }
     }
   } else {
@@ -106,7 +106,7 @@ export function decideItem({ item, profile, op, date, fromUf, toUf, nonTaxpayer,
 
 export function createEngine({ profiles, base }) {
   const reais = (c) => Math.round(c) / 100
-  const amountsOf = (t) => t && ({ icmsBase: reais(t.icms.base), icms: reais(t.icms.amount), ipi: reais(t.ipi?.amount ?? 0), pis: reais(t.pis.amount), cofins: reais(t.cofins.amount),
+  const amountsOf = (t) => t && ({ icmsBase: reais(t.icms.base), icms: reais(t.icms.amount), ipi: reais(t.ipi?.amount ?? 0), pis: reais(t.pis?.amount ?? 0), cofins: reais(t.cofins?.amount ?? 0),
     ibsCbsBase: reais(t.ibsCbs.base), ibsState: reais(t.ibsCbs.ibsStateAmount), ibsCity: reais(t.ibsCbs.ibsCityAmount), cbs: reais(t.ibsCbs.cbsAmount) })
 
   /** Situação dos NCM na data: { missing, tipi, cest } por código. Tabela ainda não carregada não bloqueia, só avisa. */
@@ -127,8 +127,8 @@ export function createEngine({ profiles, base }) {
     const f = parsed.data, date = f.date ?? base.today(), { issuer, buyer } = f
     const nonTaxpayer = buyer.ieIndicator === 9, finalConsumer = buyer.finalConsumer ?? nonTaxpayer
     const problems = [], alerts = [], fail = () => { throw new HttpError(422, 'As regras não cobrem esta venda por completo. Nada foi calculado.', { code: 'not_covered', problems }) }
-    if (date < COVERED.from) problems.push({ scope: 'operacao', message: 'O motor cobre vendas a partir de 01/01/2026.' })
-    if (date > COVERED.to) problems.push({ scope: 'operacao', message: 'Em 01/03/2027 começa a cobrança de CBS e IBS e acabam PIS e COFINS. As regras desse período ainda não estão no motor.' })
+    if (date < COVERED_FROM) problems.push({ scope: 'operacao', message: 'O motor cobre vendas a partir de 01/01/2026.' })
+    const period = periodProblem(date, issuer.regime); if (period) problems.push({ scope: 'operacao', message: period })
     if (nonTaxpayer && !finalConsumer) problems.push({ scope: 'destinatario', message: 'Venda a não contribuinte é sempre a consumidor final.' })
     f.items.forEach((i, n) => { if (!(i.operation ?? f.operation)) problems.push({ scope: 'itens', item: n + 1, message: 'Informe a operação (na venda ou no item).' }) })
     if (problems.length) fail()
@@ -149,7 +149,7 @@ export function createEngine({ profiles, base }) {
       date, interstate: issuer.uf !== buyer.uf, isFinalCustomer: finalConsumer,
       profile: { id: profile.id, profileKey: profile.profileKey, version: profile.version, name: profile.name, approvedAt: profile.approvedAt, matchedBy },
       items,
-      totals: { products: reais(products), invoice: reais(products + z.ipi),                       // IBS/CBS só informativos no período coberto
+      totals: { products: reais(products), invoice: reais(products + z.added),                     // IPI e, desde 01/03/2027, IBS e CBS
         taxes: normal ? { icmsBase: reais(z.icmsBase), icms: reais(z.icms), ipi: reais(z.ipi), pis: reais(z.pis), cofins: reais(z.cofins), ibsCbsBase: reais(z.ibsCbsBase), ibsState: reais(z.ibsState), ibsCity: reais(z.ibsCity), cbs: reais(z.cbs) } : null },
       alerts,
     }

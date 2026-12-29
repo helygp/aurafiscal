@@ -13,6 +13,7 @@ import crypto from 'node:crypto'
 import { validateInvoicePayload, validateCompanyInput } from './validate.js'
 import { buildPatch, canTransition, STUCK_MINUTES, NOT_FOUND_AFTER_MIN, LETTER_MIN, LETTER_MAX, REASON_MIN, REASON_MAX } from './state.js'
 import { vaultAad } from './vault.js'
+import { todaySP } from './base/versioning.js'
 import { RateLimitError } from './limiter.js'
 import { registerSecret, sanitizeMessage } from './log.js'
 
@@ -29,7 +30,7 @@ const stable = (o) => {
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 const ageMin = (d, now) => (now().getTime() - new Date(d).getTime()) / 60_000
 
-export function createService({ repo, registry, vault, logger, config = {}, now = () => new Date() }) {
+export function createService({ repo, registry, vault, logger, config = {}, now = () => new Date(), today = () => todaySP(now()) }) {
   const log = logger ?? { info() {}, warn() {}, error() {}, debug() {} }
   const track = (tenant, companyId, operation, ok = true) => { repo.incUsage({ tenantSlug: tenant, companyId: companyId ?? '', operation, ok }).catch((e) => log.warn('metering falhou', { message: e.message })) }
 
@@ -135,7 +136,7 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
     if (expectedEnvironment != null && expectedEnvironment !== '' && expectedEnvironment !== company.environment)
       throw new HttpError(409, `A empresa está em ${company.environment === 'production' ? 'produção' : 'homologação (sandbox)'} no AuraFiscal, mas o ERP espera ${expectedEnvironment === 'production' ? 'produção' : 'homologação (sandbox)'}. Nada foi enviado.`, { code: 'environment_mismatch' })
     if (company.environment === 'production' && !company.productionEnabled) throw new HttpError(409, 'Emissão real bloqueada: libere a produção para esta empresa.', { code: 'production_disabled' })
-    const v = validateInvoicePayload(payload, company)
+    const v = validateInvoicePayload(payload, company, { date: today() })
     if (!v.ok) throw new HttpError(422, 'Faltam dados fiscais para emitir.', { code: 'validation', problems: v.problems })
     if (!(gw.models ?? ['nfe']).includes(v.payload.model)) throw new HttpError(501, `O provedor ${company.provider} não emite ${v.payload.model === 'nfse' ? 'NFS-e' : 'NF-e'} nesta versão.`, { code: 'model_not_supported' })
     // C2 (#381): o cofre é lido ANTES de gravar a linha — vault_error (chave do cofre mudou) não deixa nota 'processing' presa nem trava o pedido

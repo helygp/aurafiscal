@@ -32,7 +32,7 @@ describe('regime normal', () => {
     assert.equal(v.payload.taxTotals.icms, 5400)
   })
   test('sem alíquota interna de ICMS configurada: recusa com mensagem clara', () => {
-    const v = validateInvoicePayload(payload(), { ...company, config: {} })
+    const v = validateInvoicePayload(payload(), { ...company, config: {} }, { date: '2026-12-28' })
     assert.equal(v.ok, false); assert.match(v.problems.map((p) => p.message).join(), /alíquota interna de ICMS/)
   })
   test('interestadual: 4% importado, 7% de SP para o NE, 12% de SP para o PR', () => {
@@ -40,7 +40,7 @@ describe('regime normal', () => {
   })
   test('IPI tributado soma no total da nota; IBS/CBS não', () => {
     const co = { ...company, config: { nfe: { icmsRate: 18, ipiCst: '50', ipiRate: 10 } } }
-    const v = validateInvoicePayload(payload(), co)
+    const v = validateInvoicePayload(payload(), co, { date: '2026-12-28' })
     assert.equal(v.ok, true, JSON.stringify(v.problems))
     const gw = createSpedyGateway({ baseUrls: { sandbox: 'http://x' }, limiter: createLimiter({}) })
     const b = gw.buildBody({ company: co }, { ...v.payload, invoiceId: crypto.randomUUID() })
@@ -51,7 +51,7 @@ describe('regime normal', () => {
     assert.equal(b.items[0].taxes.icms.csosn, undefined)
   })
   test('IPI fica fora da base do ICMS na venda para revenda', () => {
-    const co = { ...company, config: { nfe: { icmsRate: 18, ipiCst: '50', ipiRate: 10 } } }, icms = (o) => validateInvoicePayload(payload(o), co).payload.items[0].normalTaxes.icms.amount
+    const co = { ...company, config: { nfe: { icmsRate: 18, ipiCst: '50', ipiRate: 10 } } }, icms = (o) => validateInvoicePayload(payload(o), co, { date: '2026-12-28' }).payload.items[0].normalTaxes.icms.amount
     assert.equal(icms({ isFinalCustomer: false }), 5400); assert.equal(icms({ isFinalCustomer: true }), 5940)
   })
   test('IBS/CBS: 0,9% e 0,1% em 2026; 10,4% e 0,1% a partir de 01/01/2027, sem somar no total', () => {
@@ -59,7 +59,7 @@ describe('regime normal', () => {
     assert.deepEqual(at('2026-12-31'), [0.9, 0.1, 0, 212, 24, 300]); assert.deepEqual(at('2027-01-01'), [10.4, 0.05, 0.05, 2445, 24, 300])
   })
   test('Simples continua igual (CSOSN, sem grupo de tributos destacados)', () => {
-    const v = validateInvoicePayload(payload({}, { csosn: '102' }), { ...company, taxRegime: 'simples' })
+    const v = validateInvoicePayload(payload({}, { csosn: '102' }), { ...company, taxRegime: 'simples' }, { date: '2026-12-28' })
     assert.equal(v.ok, true); assert.equal(v.payload.items[0].normalTaxes, null); assert.equal(v.payload.taxTotals, undefined)
   })
 })

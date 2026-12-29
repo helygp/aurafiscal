@@ -31,7 +31,7 @@ export async function buildApp(env = process.env, overrides = {}) {
   const vault = createVault({ key: config.vaultKey, allowDerivedKey: !config.production, fallback: config.serviceSecret })
   const limiter = overrides.limiter ?? createLimiter(config.rate)
   const registry = overrides.registry ?? defaultRegistry({ config, limiter })
-  const service = createService({ repo, registry, vault, logger, config })
+  const service = createService({ repo, registry, vault, logger, config, ...overrides.service })
   const auth = createServiceAuth({ master: config.serviceSecret, allowShared: config.allowSharedSigning })
   const aurapayClient = overrides.aurapayClient ?? createAuraPayClient({ baseUrl: config.aurapay.baseUrl, apiKey: config.aurapay.apiKey })
   const aurapayBilling = createAuraPayBilling({ service, cfg: { ...config.aurapay, client: aurapayClient }, logger })

@@ -5,7 +5,7 @@
  * Dinheiro em CENTAVOS inteiros na conferência (#331): soma dos itens == total da nota.
  */
 import { z } from 'zod'
-import { isNormalRegime, computeItemTaxes, sumTaxes } from './taxes.js'
+import { isNormalRegime, isCharged, periodProblem, computeItemTaxes, sumTaxes } from './taxes.js'
 import { todaySP } from './base/versioning.js'
 
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
@@ -66,7 +66,7 @@ const path = (p) => p.map((x) => (typeof x === 'number' ? `[${x + 1}]` : x)).joi
  */
 export function validateInvoicePayload(input, company, { date = todaySP() } = {}) {
   if (input && typeof input === 'object' && input.model != null && input.model !== 'nfe') {
-    if (input.model === 'nfse') return validateServiceInvoicePayload(input, company)
+    if (input.model === 'nfse') return validateServiceInvoicePayload(input, company, { date })
     return { ok: false, problems: [{ scope: 'payload', message: `model deve ser "nfe" ou "nfse" (veio "${String(input.model).slice(0, 20)}").` }], payload: null }
   }
   const problems = []
@@ -87,6 +87,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
     if (issuer && issuer !== digits(company.cnpj)) add('empresa', 'O CNPJ emitente do payload difere da empresa selecionada.')
   }
   const normal = isNormalRegime(company?.taxRegime)
+  const period = company && periodProblem(date, company.taxRegime); if (period) add('operacao', period)
   const coState = String(company?.address?.state ?? '').toUpperCase()
 
   const raw = p.buyer.address
@@ -133,7 +134,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
     }
     return { code: String(i.code), description: i.description, ncm, cest, origin: i.origin, ean: i.ean || null, unit: String(i.unit).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'UN',
       qty, unitPrice: priceC / 100, total: totalC / 100, totalCents: totalC, cfop, csosn: normal ? null : csosn,
-      pisCst: normalTaxes ? normalTaxes.pis.cst : pis, cofinsCst: normalTaxes ? normalTaxes.cofins.cst : cofins, normalTaxes }
+      pisCst: normalTaxes ? normalTaxes.pis?.cst ?? null : pis, cofinsCst: normalTaxes ? normalTaxes.cofins?.cst ?? null : cofins, normalTaxes }
   })
   const sumC = items.reduce((s, i) => s + (Number.isFinite(i.totalCents) ? i.totalCents : 0), 0)
   const totalC = toCents(p.total)
@@ -145,7 +146,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
     orderId: p.orderId == null ? null : String(p.orderId), total: sumC / 100, totalCents: sumC, interstate, note: p.note || '',
     payment: p.payment ?? null,
     ...(p.isFinalCustomer === undefined ? {} : { isFinalCustomer: p.isFinalCustomer }),
-    ...(normal ? { taxTotals: sumTaxes(items) } : {}),     // centavos; vNF = vProd + vIPI
+    ...(normal ? { taxTotals: sumTaxes(items) } : {}),     // centavos; total da nota = produtos + taxTotals.added
     issuer: company ? { cnpj: digits(company.cnpj), name: company.legalName, regime: company.taxRegime } : null,
     buyer: { name: p.buyer.name, document: doc, email: p.buyer.email || null, ieIndicator: ie, stateRegistration: p.buyer.stateRegistration || null, address: addr },
     items,
@@ -180,7 +181,7 @@ const nfseSchema = z.object({
   service: nfseServiceSchema.optional().nullable(),
 }).passthrough()
 
-export function validateServiceInvoicePayload(input, company) {
+export function validateServiceInvoicePayload(input, company, { date = todaySP() } = {}) {
   const problems = []
   const add = (scope, message) => problems.push({ scope, message })
   const parsed = nfseSchema.safeParse(input ?? {})
@@ -195,6 +196,8 @@ export function validateServiceInvoicePayload(input, company) {
     const issuer = digits(p.issuer?.cnpj)
     if (issuer && issuer !== digits(company.cnpj)) add('empresa', 'O CNPJ emitente do payload difere da empresa selecionada.')
   }
+  // vale a competência; o Simples segue igual, porque o provedor apura IBS e CBS dentro do regime
+  if (company && isNormalRegime(company.taxRegime) && isCharged(p.effectiveDate ? todaySP(new Date(p.effectiveDate)) : date)) add('operacao', 'A partir de 01/03/2027 a NFS-e do Lucro Presumido e do Lucro Real soma CBS e IBS ao valor do serviço, o que o AuraFiscal ainda não calcula.')
   const doc = digits(p.buyer.document)
   if (doc.length === 11 ? !validCpf(doc) : doc.length === 14 ? !validCnpj(doc) : true) add('cliente', 'CPF/CNPJ do tomador inválido (confira os dígitos).')
   let addr = null
@@ -234,6 +237,7 @@ const cst2 = z.string().regex(/^\d{2}$/)
 const nfeNormalSchema = z.object({
   icmsCst: cst2.optional(), icmsRate: z.coerce.number().min(0).max(40).optional(), icmsRateInterstate: z.coerce.number().min(0).max(25).optional(),
   icmsBaseReduction: z.coerce.number().min(0).max(100).optional(),
+  icmsBaseIncludesIbsCbs: z.boolean().optional(),                 // CBS e IBS na base do ICMS, a partir de 01/03/2027
   ipiCst: cst2.optional(), ipiRate: z.coerce.number().min(0).max(400).optional(), ipiEnq: z.string().regex(/^\d{3}$/).optional(),
   pisCst: cst2.optional(), pisRate: z.coerce.number().min(0).max(10).optional(), cofinsCst: cst2.optional(), cofinsRate: z.coerce.number().min(0).max(20).optional(),
   ibsCbs: z.object({ cst: z.string().regex(/^\d{3}$/).optional(), classification: z.string().regex(/^\d{6}$/).optional(),

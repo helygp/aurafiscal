@@ -34,6 +34,7 @@ const taxes = {
   csosn: cst(/^(101|102|103|201|202|203|300|400|500|900)$/, 'CSOSN inválido.'),
   icmsCst: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS deve ser 00, 20, 40, 41, 50 ou 60.'), icmsRate: rate, icmsBaseReduction: rate,
   icmsCstInterstate: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS interestadual deve ser 00, 20, 40, 41, 50 ou 60.'),   // vazio = igual ao interno, que então precisa ser 00
+  icmsBaseIncludesIbsCbs: opt(z.boolean({ message: 'CBS e IBS na base do ICMS: responda sim ou não.' })),               // só usado a partir de 01/03/2027; sem resposta, a nota é recusada
   ipiCst: cst(/^(5[0-5]|99)$/, 'CST de IPI de saída deve ser 50 a 55 ou 99.'), ipiRate: rate, ipiEnq: cst(/^\d{3}$/, 'Enquadramento do IPI tem 3 dígitos.'),
   pisCst: cst(/^\d{2}$/, 'CST de PIS tem 2 dígitos.'), pisRate: rate, cofinsCst: cst(/^\d{2}$/, 'CST de COFINS tem 2 dígitos.'), cofinsRate: rate,
   ibsCbs: z.object({ cst: cst(/^\d{3}$/, 'CST de IBS/CBS tem 3 dígitos.'), classification: cst(/^\d{6}$/, 'cClassTrib tem 6 dígitos.') }).strict().optional(),
@@ -84,6 +85,7 @@ export function approvalProblems(p) {
       if (p.regime === 'real' && (!r.pisCst || !r.cofinsCst || (['01', '02'].includes(r.pisCst) && r.pisRate == null) || (['01', '02'].includes(r.cofinsCst) && r.cofinsRate == null))) out.push(`${where}: no Lucro Real, informe CST e alíquota de PIS e COFINS.`)
       if ([r.icmsCst, r.icmsCstInterstate].includes('20') && !(r.icmsBaseReduction > 0 && r.icmsBaseReduction < 100)) out.push(`${where}: CST 20 exige o percentual de redução da base.`)
     } else {
+      if (r.icmsBaseIncludesIbsCbs != null) out.push(`${where}: CBS e IBS na base do ICMS é só para o regime normal.`)
       if (r.icmsCst || r.icmsCstInterstate) out.push(`${where}: CST de ICMS é só para o regime normal; use CSOSN.`)
       if (!r.csosn) out.push(`${where}: informe o CSOSN.`)
     }
@@ -155,7 +157,7 @@ export function createProfileService({ repo, base, today = todaySP }) {
     async seed() {
       if ((await repo.listProfiles()).length) return
       await repo.insertProfile({ name: 'Fabricante de calçados de couro, SP, Lucro Presumido', segment: 'Indústria de calçados', cnaes: ['1531901', '1531902', '1539400'], uf: 'SP', regime: 'presumido', validFrom: today(), by: 'modelo inicial',
-        notes: 'Valores usados na NF-e de teste do sandbox. Conferir com o contador antes de aprovar: alíquota interna de ICMS, CST e alíquota de IPI pela TIPI e cClassTrib.',
+        notes: 'Valores usados na NF-e de teste do sandbox. Conferir com o contador antes de aprovar: alíquota interna de ICMS, CST e alíquota de IPI pela TIPI, cClassTrib e, para notas a partir de 01/03/2027, se CBS e IBS entram na base do ICMS.',
         rules: { operations: [{ op: 'venda_producao', cfopInternal: '5101', cfopInterstate: '6101' }],
           nfe: { icmsCst: '00', icmsRate: 18, ipiCst: '51', pisCst: '01', pisRate: 0.65, cofinsCst: '01', cofinsRate: 3, ibsCbs: { cst: '000', classification: '000001' } }, ncm: [] } })
     },
