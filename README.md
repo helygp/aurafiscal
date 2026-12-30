@@ -395,9 +395,21 @@ Resposta: `profile` (id, versão e aprovação, para guardar junto da nota), `it
 - **CFOP** vem do perfil. O motor só troca pelo que o próprio CFOP define: 6101→6107 e 6102→6108 (não contribuinte de outro estado), 5102→5405 (ICMS já retido por ST).
 - **ICMS interestadual**: 4%, 7% ou 12% pela origem e pelos estados. Se o CST interno não for 00, o perfil precisa dizer o interestadual (`icmsCstInterstate`), porque redução e isenção costumam valer só dentro do estado.
 - **IPI na base do ICMS** quando o comprador é consumidor final. Vale também na emissão, que aceita `payload.isFinalCustomer`.
-- **IBS/CBS por data**: CBS 0,9% e IBS 0,1% em 2026; CBS 10,4% e IBS 0,05% + 0,05% de 01/01 a 28/02/2027, ainda como teste, fora do total ([comunicado RFB/CGIBS](https://www.gov.br/fazenda/pt-br/canais_atendimento/imprensa/notas-conjuntas/comite-gestor-do-IBS-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria)).
+- **IBS/CBS por data**: CBS 0,9% e IBS 0,1% em 2026; CBS 10,4% e IBS 0,05% + 0,05% de 01/01 a 28/02/2027, ainda como teste, fora do total; cobrados e no total desde 01/03/2027 ([comunicado RFB/CGIBS](https://www.gov.br/fazenda/pt-br/canais_atendimento/imprensa/notas-conjuntas/comite-gestor-do-IBS-e-receita-federal-emitem-comunicado-conjunto-sobre-adiamento-da-reforma-tributaria)).
 
-**Ainda não coberto (recusa com o motivo)**: datas a partir de 01/03/2027 (CBS cobrada, fim de PIS/COFINS), DIFAL na venda a não contribuinte de outro estado,
+### Notas a partir de 01/03/2027
+
+As regras ficam em `taxes.js` e valem igual no motor e em `POST /v1/invoices`, pela data da emissão (São Paulo). Até 28/02/2027 nada muda.
+
+- **CBS 10,4% e IBS 0,05% + 0,05%** passam a ser cobrados: `totals.invoice` = produtos + IPI + CBS + IBS. O preço do item é o de sempre, com ICMS e sem CBS/IBS, que entram por cima (`amountIncludesIbsCbs: false` no Spedy).
+- **PIS e COFINS** acabam: o grupo não é enviado, nem zerado (o Spedy recusa com `SPD008`). Em `items[].taxes` eles somem; em `amounts` e `totals` ficam 0.
+- **CBS e IBS na base do ICMS**: o perfil precisa responder em `icmsBaseIncludesIbsCbs` (na tela, "CBS e IBS na base do ICMS"). SP entende que entram (RC 33.083/2026 e 40.123/2026), mas o tema é discutido na Justiça. Sem a resposta a venda é recusada.
+  Exemplo, R$ 300 em SP a 18%: entrando, ICMS R$ 58,56 e nota de R$ 325,35; não entrando, ICMS R$ 54,00 e nota de R$ 325,82.
+- **Recusados com o motivo**: NF-e do Simples e do MEI (leva a alíquota efetiva da empresa no Simples), NFS-e do Presumido e do Real, IPI maior que zero (a lista da Zona Franca de Manaus ainda é preliminar),
+  NCM que pode ter Imposto Seletivo, IBS/CBS com CST diferente de 000, e datas de 2028 em diante (a CBS é fixada ano a ano).
+- **Fontes**: [comunicado RFB/CGIBS](https://www.gov.br/receitafederal/pt-br/assuntos/noticias/2026/dezembro/comunicado-conjunto-receita-federal-do-brasil-2013-rfb-e-comite-gestor-do-ibs-2013-cgibs), LC 214/2025, NT 2026.008 v1.01 e a documentação da API do Spedy. O acordo que definiu a data ainda depende de referendo do STF.
+
+**Ainda não coberto (recusa com o motivo)**: DIFAL na venda a não contribuinte de outro estado,
 cálculo de ST (CSOSN 201 a 203), crédito do Simples (CSOSN 101), IBS/CBS com CST diferente de 000, operações que não são venda, frete e desconto.
 **Não verificado pelo motor**: FCP nas vendas internas. **Conferir com o contador**: se PIS/COFINS deve excluir o ICMS da base (hoje usa o valor cheio, como na nota de teste).
 
