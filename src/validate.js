@@ -9,6 +9,7 @@ import { isNormalRegime, isCharged, periodProblem, computeItemTaxes, sumTaxes } 
 import { simplesItem, ACTIVITIES } from './simples.js'
 import { todaySP } from './base/versioning.js'
 import { benefitProblem, normBenefit } from './benefit.js'
+import { DEMONSTRATION, DEMONSTRATION_IBSCBS, prepareDemonstration } from './demonstration.js'
 
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
 export const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100 + (n >= 0 ? 1e-7 : -1e-7)) : NaN }
@@ -58,7 +59,7 @@ const payloadSchema = z.object({
   items: z.array(itemSchema).min(1).max(990),
   payment: z.object({ method: z.enum(PAYMENT_METHODS) }).optional().nullable(),
   isFinalCustomer: z.boolean().optional(),                      // padrão: só o não contribuinte (ieIndicator 9)
-  purpose: z.enum(['normal', 'devolution']).optional(),         // devolution = nota de ENTRADA que desfaz uma venda (finNFe 4)
+  purpose: z.enum(['normal', 'devolution', ...Object.keys(DEMONSTRATION)]).optional(),   // devolution = nota de ENTRADA que desfaz uma venda (finNFe 4); demonstration* = demonstration.js
   referencedKeys: z.array(z.string().regex(/^\d{44}$/, 'chave de acesso deve ter 44 dígitos')).max(50).optional(),
 }).passthrough()
 
@@ -81,7 +82,7 @@ function checkIssuer(p, company, date, add) {
 }
 
 /** Itens da nota, conferidos e com os tributos resolvidos. `inbound` = devolução (CFOP de entrada). */
-function mapItems(list, { company, normal, interstate, inbound = false, coState, toUf, date, finalConsumer, add }) {
+function mapItems(list, { company, normal, interstate, inbound = false, demo = false, coState, toUf, date, finalConsumer, add }) {
   const first = inbound ? (interstate ? '2' : '1') : interstate ? '6' : '5'
   const pisDefault = String(company?.config?.pisCst ?? DEFAULT_PIS_COFINS_CST)
   const cofinsDefault = String(company?.config?.cofinsCst ?? DEFAULT_PIS_COFINS_CST)
@@ -89,7 +90,7 @@ function mapItems(list, { company, normal, interstate, inbound = false, coState,
     const nm = `Item ${idx + 1} ("${i.description}")`
     const ncm = digits(i.ncm), cfop = digits(i.cfop), csosn = digits(i.csosn)
     if (!/^\d{8}$/.test(ncm)) add('itens', `${nm}: NCM deve ter 8 dígitos.`)
-    if (!/^[1-7]\d{3}$/.test(cfop) || cfop[0] !== first) add('itens', `${nm}: CFOP ${cfop || '(vazio)'} incompatível com operação ${inbound ? 'de devolução ' : ''}${interstate ? 'interestadual' : 'interna'} (deve começar com ${first}).`)
+    if (!/^[1-7]\d{3}$/.test(cfop) || cfop[0] !== first) add('itens', `${nm}: CFOP ${cfop || '(vazio)'} incompatível com operação ${inbound ? 'de entrada ' : ''}${interstate ? 'interestadual' : 'interna'} (deve começar com ${first}).`)
     if (!normal && !CSOSN_OK.includes(csosn)) add('itens', `${nm}: CSOSN ${csosn || '(vazio)'} inválido.`)
     const cest = i.cest == null || i.cest === '' ? null : digits(i.cest)
     if (cest && cest.length !== 7) add('itens', `${nm}: CEST deve ter 7 dígitos.`)
@@ -108,7 +109,8 @@ function mapItems(list, { company, normal, interstate, inbound = false, coState,
       normalTaxes = r.taxes
     }
     let simples = null
-    if (company?.taxRegime === 'simples' && isCharged(date) && totalC > 0) {
+    if (demo) simples = company?.taxRegime === 'simples' && isCharged(date) ? { activity: i.simplesActivity, ...DEMONSTRATION_IBSCBS } : null
+    else if (company?.taxRegime === 'simples' && isCharged(date) && totalC > 0) {
       const r = simplesItem({ company, item: i, cfop, totalC })
       if (r.problem) { if (idx === 0) add('empresa', r.problem) } else simples = r.simples
       if (i.simplesActivity && !ACTIVITIES.includes(i.simplesActivity)) add('itens', `${nm}: atividade do Simples inválida.`)
@@ -143,7 +145,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
   const problems = []
   const add = (scope, message) => problems.push({ scope, message })
 
-  const parsed = payloadSchema.safeParse(input ?? {})
+  const parsed = payloadSchema.safeParse(prepareDemonstration(input ?? {}))
   if (!parsed.success) {
     for (const i of parsed.error.issues.slice(0, 20)) add(i.path[0] === 'items' ? 'itens' : i.path[0] === 'buyer' ? 'cliente' : 'payload', `${path(i.path)}: ${i.message}`)
     return { ok: false, problems, payload: null }
@@ -151,7 +153,10 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
   const p = parsed.data
 
   const { normal, coState } = checkIssuer(p, company, date, add)
-  const devolution = p.purpose === 'devolution'
+  const devolution = p.purpose === 'devolution', demo = DEMONSTRATION[p.purpose] ?? null, inbound = devolution || Boolean(demo?.inbound)
+  if (demo && normal) add('empresa', 'A nota de demonstração ainda só é coberta para empresa do Simples ou MEI.')
+  if (demo && coState !== 'SP') add('empresa', 'A nota de demonstração ainda só é coberta para empresa de São Paulo.')
+  if (demo?.inbound && !p.referencedKeys?.length) add('operacao', 'Nota de volta da demonstração sem a chave da nota de saída.')
   if (devolution && !p.referencedKeys?.length) add('operacao', 'Nota de devolução sem a chave da nota de origem.')
   const raw = p.buyer.address
   const addr = { ...raw, state: String(raw.state).toUpperCase(), zip: digits(raw.zip), cityIbge: digits(raw.cityIbge), number: raw.number || 'S/N' }
@@ -171,7 +176,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
   const interstate = Boolean(p.interstate)
   if (coState && addr.state && interstate !== (coState !== addr.state)) add('operacao', `Operação marcada como ${interstate ? 'interestadual' : 'interna'}, mas UF emitente (${coState}) e UF do cliente (${addr.state}) indicam o contrário.`)
 
-  const items = mapItems(p.items, { company, normal, interstate, inbound: devolution, coState, toUf: addr.state, date, finalConsumer: p.isFinalCustomer ?? ie === 9, add })
+  const items = mapItems(p.items, { company, normal, interstate, inbound, demo: Boolean(demo), coState, toUf: addr.state, date, finalConsumer: p.isFinalCustomer ?? ie === 9, add })
   const sumC = checkTotal(items, p.total, add)
 
   const payload = {
@@ -179,7 +184,7 @@ export function validateInvoicePayload(input, company, { date = todaySP() } = {}
     orderId: p.orderId == null ? null : String(p.orderId), total: sumC / 100, totalCents: sumC, interstate, note: p.note || '',
     payment: p.payment ?? null,
     ...(p.isFinalCustomer === undefined ? {} : { isFinalCustomer: p.isFinalCustomer }),
-    ...(devolution ? { purpose: 'devolution', referencedKeys: p.referencedKeys } : {}),
+    ...(devolution || demo ? { purpose: p.purpose } : {}), ...(inbound ? { referencedKeys: p.referencedKeys } : {}),
     ...(normal ? { taxTotals: sumTaxes(items) } : {}),     // centavos; total da nota = produtos + taxTotals.added
     issuer: company ? { cnpj: digits(company.cnpj), name: company.legalName, regime: company.taxRegime } : null,
     buyer: { name: p.buyer.name, document: doc, email: p.buyer.email || null, ieIndicator: ie, stateRegistration: p.buyer.stateRegistration || null, address: addr },

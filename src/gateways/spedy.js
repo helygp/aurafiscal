@@ -26,6 +26,7 @@ import { sanitizeMessage } from '../log.js'
 import { safeDownload } from '../safe-fetch.js'
 import { verifyWebhook } from '../webhooks.js'
 import { DEFAULT_PIS_COFINS_CST, normEnvironment } from '../validate.js'
+import { DEMONSTRATION } from '../demonstration.js'
 
 export const SPEDY_STATUS = {
   created: 'processing',      // rascunho (issue:false) — nós sempre enviamos issue:true, então é transitório
@@ -145,8 +146,8 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     const pc = (own, key) => (own === null ? undefined : { cst: Number(own ?? ctx.company?.config?.[key] ?? DEFAULT_PIS_COFINS_CST) })   // nunca fixo (bug 7); null = extinto
     const s = i.simples
     return { icms: { origin: Number(i.origin), csosn: Number(i.csosn) }, pis: pc(i.pisCst, 'pisCst'), cofins: pc(i.cofinsCst, 'cofinsCst'),
-      ...(s ? { ibsCbs: { cst: Number(s.cst), classification: Number(s.classification), simplesNacionalIbsRate: s.ibsRate, simplesNacionalIbsAmount: R(s.ibsAmount),
-        simplesNacionalCbsRate: s.cbsRate, simplesNacionalCbsAmount: R(s.cbsAmount) } } : {}) }
+      ...(s ? { ibsCbs: { cst: Number(s.cst), classification: Number(s.classification), ...(s.ibsRate == null ? {} : { simplesNacionalIbsRate: s.ibsRate, simplesNacionalIbsAmount: R(s.ibsAmount),
+        simplesNacionalCbsRate: s.cbsRate, simplesNacionalCbsAmount: R(s.cbsAmount) }) } } : {}) }
   }
   const itemBody = (ctx, i) => ({
     code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, taxBenefitCode: i.benefitCode || undefined, gtinCode: i.ean || undefined,
@@ -168,7 +169,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
 
   /** Corpo da NF-e (CreateProductInvoiceDto). Pura: testável sem rede. */
   function buildBody(ctx, p) {
-    const b = p.buyer, devolution = p.purpose === 'devolution'
+    const b = p.buyer, devolution = p.purpose === 'devolution', demo = DEMONSTRATION[p.purpose], inbound = devolution || Boolean(demo?.inbound)
     const finalCustomer = typeof p.isFinalCustomer === 'boolean' ? p.isFinalCustomer : b.ieIndicator === 9
     const method = p.payment?.method ?? ctx.company?.config?.defaultPaymentMethod ?? 'other'
     const receiver = {
@@ -179,12 +180,12 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     }
     return {
       integrationId: String(p.invoiceId).slice(0, 36),
-      isFinalCustomer: finalCustomer, operationType: devolution ? 'incoming' : 'outgoing', purposeType: devolution ? 'devolution' : 'normal', destination: p.interstate ? 'interstate' : 'internal',
-      presenceType: 'none', operationNature: devolution ? 'Devolução de venda' : 'Venda de mercadoria', sendEmailToCustomer: false, issue: true,
-      additionalInformation: p.note || undefined, referencedDocuments: devolution ? p.referencedKeys.map((accessKey) => ({ accessKey })) : undefined,
+      isFinalCustomer: finalCustomer, operationType: inbound ? 'incoming' : 'outgoing', purposeType: devolution ? 'devolution' : 'normal', destination: p.interstate ? 'interstate' : 'internal',
+      presenceType: 'none', operationNature: demo ? demo.nature : devolution ? 'Devolução de venda' : 'Venda de mercadoria', sendEmailToCustomer: false, issue: true,
+      additionalInformation: p.note || undefined, referencedDocuments: inbound ? p.referencedKeys.map((accessKey) => ({ accessKey })) : undefined,
       receiver,
       items: p.items.map((i) => itemBody(ctx, i)),
-      payments: devolution ? [{ method: 'noPayment', amount: 0 }] : [{ method, amount: invoiceTotal(p) }],                              // enum do provedor (bug 2)
+      payments: devolution || demo ? [{ method: 'noPayment', amount: 0 }] : [{ method, amount: invoiceTotal(p) }],                              // enum do provedor (bug 2)
       total: p.taxTotals ? normalTotals(p) : { invoiceAmount: p.total, productAmount: p.total },
     }
   }
