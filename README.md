@@ -204,7 +204,7 @@ DATABASE_URL=postgres://… npm run migrate
 ## Publicação na staging2 (automática, sem queda)
 
 Push na branch `staging2` roda os testes e publica com `deploy/staging2.sh`: o novo sobe ao lado do atual, só assume depois de saudável, e o anterior fica parado em `aurafiscal-staging2-previous`. Se falhar, o atual segue. O Hely autorizou em 02/01/2027 publicar na staging2 sem perguntar a cada vez; **produção continua exigindo "pode publicar"**.
-Voltar à mão: `docker stop aurafiscal-staging2`, renomear e religar o `-previous`.
+Voltar à versão anterior: reverter o commit na branch `staging2`. Com pressa, na VPS: `docker stop aurafiscal-staging2 && docker rename aurafiscal-staging2 aurafiscal-staging2-ruim && docker rename aurafiscal-staging2-previous aurafiscal-staging2 && docker start aurafiscal-staging2`.
 Chave da conta titular da Spedy: painel › Provedor (só admin), ou `… | node src/admin/provider-key.js spedy sandbox "quem"`. Não exige recriar o container; a variável `SPEDY_TITULAR_API_KEY` vale só quando não há chave gravada.
 Variável de ambiente nova ainda exige recriar o container à mão.
 
