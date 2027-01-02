@@ -10,7 +10,8 @@
  *  - CC-e: número sequencial e trava de um envio por vez na tabela de eventos; desfecho desconhecido não reenvia sozinho.
  */
 import crypto from 'node:crypto'
-import { validateInvoicePayload, validateCompanyInput } from './validate.js'
+import { validateInvoicePayload, validateCompanyInput, simplesSchema, nfceConfigSchema, issuesText } from './validate.js'
+import { isOutdated } from './simples.js'
 import { buildPatch, canTransition, STUCK_MINUTES, NOT_FOUND_AFTER_MIN, LETTER_MIN, LETTER_MAX, REASON_MIN, REASON_MAX } from './state.js'
 import { vaultAad } from './vault.js'
 import { todaySP } from './base/versioning.js'
@@ -30,7 +31,7 @@ const stable = (o) => {
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex')
 const ageMin = (d, now) => (now().getTime() - new Date(d).getTime()) / 60_000
 
-export function createService({ repo, registry, vault, logger, config = {}, now = () => new Date(), today = () => todaySP(now()) }) {
+export function createService({ repo, registry, vault, logger, config = {}, certify = null, now = () => new Date(), today = () => todaySP(now()) }) {
   const log = logger ?? { info() {}, warn() {}, error() {}, debug() {} }
   const track = (tenant, companyId, operation, ok = true) => { repo.incUsage({ tenantSlug: tenant, companyId: companyId ?? '', operation, ok }).catch((e) => log.warn('metering falhou', { message: e.message })) }
 
@@ -39,16 +40,18 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
     id: c.id, provider: c.provider, environment: c.environment, cnpj: c.cnpj, legalName: c.legalName, tradeName: c.tradeName ?? null, taxRegime: c.taxRegime,
     stateRegistration: c.stateRegistration ?? null, email: c.email ?? null, address: c.address ?? null, config: c.config ?? {},
     productionEnabled: Boolean(c.productionEnabled), hasProviderKey: Boolean(c.secretsEnc), providerRef: c.providerRef ?? null, createdAt: c.createdAt,
+    simplesOutdated: isOutdated(c.config?.simples, today()),
   })
   const invoiceView = (i) => {
-    const gw = registry.get(i.provider)
+    const gw = registry.get(i.provider), model = i.payload?.model ?? 'nfe'
+    const contingency = i.status === 'processing' && i.providerStatus === 'inContingent'   // NFC-e offline: vale desde a emissão; a SEFAZ confirma depois
     return {
-      id: i.id, model: i.payload?.model ?? 'nfe', companyId: i.companyId, orderId: i.orderRef ?? null, idempotencyKey: i.idempotencyKey, provider: i.provider, environment: i.environment,
+      id: i.id, model, contingency, companyId: i.companyId, orderId: i.orderRef ?? null, idempotencyKey: i.idempotencyKey, provider: i.provider, environment: i.environment,
       status: i.status, denied: Boolean(i.denied), number: i.number, series: i.series, accessKey: i.accessKey, protocol: i.protocol, total: Number(i.total),
       providerStatus: i.providerStatus, error: i.errorMessage ?? null, uncertain: Boolean(i.uncertain), cancelStatus: i.cancelStatus ?? null,
-      stuck: i.status === 'processing' && ageMin(i.createdAt, now) >= STUCK_MINUTES,
-      canDownload: ['authorized', 'cancelled'].includes(i.status) && Boolean(i.externalId),
-      canCorrect: (i.payload?.model ?? 'nfe') !== 'nfse' && i.status === 'authorized' && !i.cancelStatus && !i.denied && typeof gw?.correct === 'function' && gw.implemented !== false,
+      stuck: i.status === 'processing' && !contingency && ageMin(i.createdAt, now) >= STUCK_MINUTES,
+      canDownload: (contingency || ['authorized', 'cancelled'].includes(i.status)) && Boolean(i.externalId),
+      canCorrect: model === 'nfe' && i.status === 'authorized' && !i.cancelStatus && !i.denied && typeof gw?.correct === 'function' && gw.implemented !== false,
       issuedAt: i.issuedAt ?? null, cancelledAt: i.cancelledAt ?? null, createdAt: i.createdAt, updatedAt: i.updatedAt,
     }
   }
@@ -107,6 +110,55 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
   const listCompanies = async (tenant) => (await repo.listCompanies(tenant)).map(companyView)
   const getCompany = async (tenant, id) => companyView(await loadCompany(tenant, id))
 
+  /* ── NFC-e, Simples e certificado da empresa ── */
+  const parse = (schema, body, message) => { const r = schema.safeParse(body ?? {}); if (!r.success) throw new HttpError(422, message, { code: 'validation', problems: issuesText(r.error) }); return r.data }
+  async function configureNfce(tenant, id, body) {
+    const c = await loadCompany(tenant, id), gw = gatewayFor(c), ctx = ctxOf(c), d = parse(nfceConfigSchema, body, 'Confira os dados da NFC-e.')
+    const csc = d.csc || ctx.secrets.csc
+    if (!csc) throw new HttpError(422, 'Informe o código de segurança (CSC) gerado no site da SEFAZ.', { code: 'validation' })
+    if (typeof gw.configureConsumer !== 'function') throw new HttpError(501, `O provedor ${c.provider} não emite NFC-e por aqui.`, { code: 'model_not_supported' })
+    registerSecret(csc)
+    const r = await gw.configureConsumer(ctx, { ...d, csc })
+    if (!r.ok) throw new HttpError(r.status ?? 502, sanitizeMessage(r.error), { code: 'nfce_config_refused' })
+    const nfce = { series: d.series, tokenId: d.tokenId, allowOfflineContingency: d.allowOfflineContingency, configuredAt: now().toISOString() }
+    return companyView(await repo.updateCompany(tenant, id, { config: { ...c.config, nfce }, secretsEnc: vault.encrypt({ ...ctx.secrets, csc }, vaultAad(c)), ...(r.providerRef ? { providerRef: r.providerRef } : {}) }))
+  }
+  async function configureSimples(tenant, id, body) {
+    const c = await loadCompany(tenant, id)
+    if (c.taxRegime !== 'simples') throw new HttpError(422, 'Estes dados são só para empresa do Simples Nacional.', { code: 'validation' })
+    return companyView(await repo.updateCompany(tenant, id, { config: { ...c.config, simples: parse(simplesSchema, body, 'Confira os dados do Simples.') } }))
+  }
+  const cert = (tenant, ...a) => { if (!certify) throw new HttpError(503, 'O cofre de certificados não está ligado neste servidor.', { code: 'certify_unavailable' }); return certify(tenant, ...a) }
+  const getCertificate = async (tenant, id) => cert(tenant, 'GET', `/certificates/by-cnpj/${(await loadCompany(tenant, id)).cnpj}`)
+  /** Leva o certificado guardado ao provedor. Aqui ele só passa pela memória; o resultado fica no registro de uso. */
+  async function deliverCertificate(tenant, id, actor) {
+    const c = await loadCompany(tenant, id), gw = gatewayFor(c)
+    if (typeof gw.sendCertificate !== 'function') throw new HttpError(501, `O provedor ${c.provider} não recebe certificado por aqui.`, { code: 'not_supported' })
+    const info = await getCertificate(tenant, id), m = await cert(tenant, 'POST', `/certificates/${info.id}/release`, { body: { purpose: 'provider_upload', destination: c.provider }, actor })
+    registerSecret(m.password)
+    const pfx = Buffer.from(m.pfx, 'base64'); let r
+    try { r = await gw.sendCertificate(ctxOf(c), { pfx, password: m.password }) } catch { r = { ok: false, error: 'Sem resposta do provedor.' } } finally { pfx.fill(0) }
+    const error = r.ok ? null : sanitizeMessage(r.error ?? 'O provedor recusou o certificado.')
+    await cert(tenant, 'POST', `/certificates/${info.id}/report`, { body: { ok: r.ok, destination: c.provider, detail: error }, actor }).catch((e) => log.warn('registro de uso falhou', { message: e.message }))
+    if (r.ok) await repo.updateCompany(tenant, id, { config: { ...c.config, certificate: { fingerprint: info.fingerprint, notAfter: info.notAfter, deliveredAt: now().toISOString() } }, ...(r.providerRef ? { providerRef: r.providerRef } : {}) })
+    return { delivered: r.ok, error }
+  }
+  /** Guarda e já tenta entregar. Falha na entrega não desfaz a guarda: dá para reenviar sem pedir o arquivo de novo. */
+  async function putCertificate(tenant, id, { pfx, password, actor }) {
+    const c = await loadCompany(tenant, id)
+    if (password) registerSecret(password)
+    const saved = await cert(tenant, 'PUT', '/certificates', { body: { cnpj: c.cnpj, pfx, password }, actor })
+    let d; try { d = await deliverCertificate(tenant, id, actor) } catch (e) { d = { delivered: false, error: e.message } }
+    return { certificate: saved, ...d }
+  }
+  async function certificateStatus(tenant, id) {
+    const c = await loadCompany(tenant, id), info = await getCertificate(tenant, id), sent = c.config?.certificate
+    return { certificate: info, delivered: sent?.fingerprint === info.fingerprint, deliveredAt: sent?.fingerprint === info.fingerprint ? sent.deliveredAt : null }
+  }
+  const removeCertificate = async (tenant, id, actor) => cert(tenant, 'DELETE', `/certificates/${(await getCertificate(tenant, id)).id}`, { actor })
+  const certificateLog = async (tenant, id) => cert(tenant, 'GET', `/certificates/${(await getCertificate(tenant, id)).id}/log`)
+  const claimCertificateAlerts = (tenant) => cert(tenant, 'POST', '/alerts/claim')
+
   /* ── gravação de resultado (máquina de estados) ── */
   async function applyResult(inv, r) {
     if (r.checkFailed) return inv
@@ -138,7 +190,7 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
     if (company.environment === 'production' && !company.productionEnabled) throw new HttpError(409, 'Emissão real bloqueada: libere a produção para esta empresa.', { code: 'production_disabled' })
     const v = validateInvoicePayload(payload, company, { date: today() })
     if (!v.ok) throw new HttpError(422, 'Faltam dados fiscais para emitir.', { code: 'validation', problems: v.problems })
-    if (!(gw.models ?? ['nfe']).includes(v.payload.model)) throw new HttpError(501, `O provedor ${company.provider} não emite ${v.payload.model === 'nfse' ? 'NFS-e' : 'NF-e'} nesta versão.`, { code: 'model_not_supported' })
+    if (!(gw.models ?? ['nfe']).includes(v.payload.model)) throw new HttpError(501, `O provedor ${company.provider} não emite ${{ nfse: 'NFS-e', nfce: 'NFC-e' }[v.payload.model] ?? 'NF-e'} nesta versão.`, { code: 'model_not_supported' })
     // C2 (#381): o cofre é lido ANTES de gravar a linha — vault_error (chave do cofre mudou) não deixa nota 'processing' presa nem trava o pedido
     const ctx = ctxOf(company)
 
@@ -208,6 +260,7 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
     const text = String(reason ?? '').trim()
     if (text.length < REASON_MIN || text.length > REASON_MAX) throw new HttpError(422, `Informe a justificativa do cancelamento (${REASON_MIN} a ${REASON_MAX} caracteres).`, { code: 'validation' })
     const cur = await loadInvoice(tenant, id)
+    if (cur.status === 'processing' && cur.providerStatus === 'inContingent') throw new HttpError(409, 'Esta NFC-e saiu em contingência. Só dá para cancelar depois que a SEFAZ confirmar.', { code: 'cancel_not_allowed' })
     const company = await loadCompany(tenant, cur.companyId)
     const gw = gatewayFor(company)
     const ctx = ctxOf(company)   // antes da trava: vault_error não deixa 'cancel_status=requested' preso
@@ -245,6 +298,7 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
     const letter = String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
     if (letter.length < LETTER_MIN || letter.length > LETTER_MAX) throw new HttpError(422, `Informe o texto da correção (${LETTER_MIN} a ${LETTER_MAX} caracteres).`, { code: 'validation' })
     const inv = await loadInvoice(tenant, id)
+    if (inv.payload?.model === 'nfce') throw new HttpError(422, 'NFC-e não tem Carta de Correção: cancele e emita outra.', { code: 'correction_not_supported' })
     if (inv.payload?.model === 'nfse') throw new HttpError(422, 'NFS-e não tem Carta de Correção: cancele e emita uma nova nota.', { code: 'correction_not_supported' })
     const company = await loadCompany(tenant, inv.companyId)
     const gw = gatewayFor(company)
@@ -289,13 +343,13 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
   async function document(tenant, id, kind) {
     if (!['pdf', 'xml'].includes(kind)) throw new HttpError(400, 'kind deve ser pdf ou xml.', { code: 'validation' })
     const inv = await loadInvoice(tenant, id)
-    if (!['authorized', 'cancelled'].includes(inv.status)) throw new HttpError(409, 'A nota ainda não foi autorizada.', { code: 'invoice_not_authorized' })
+    if (!['authorized', 'cancelled'].includes(inv.status) && inv.providerStatus !== 'inContingent') throw new HttpError(409, 'A nota ainda não foi autorizada.', { code: 'invoice_not_authorized' })
     const company = await loadCompany(tenant, inv.companyId)
     const gw = gatewayFor(company)
     if (typeof gw.document !== 'function') throw new HttpError(501, 'O provedor não oferece este documento por aqui.', { code: 'document_not_supported' })
     track(tenant, company.id, 'invoice.document')
     const f = await gw.document(ctxOf(company), inv, kind)
-    return { buffer: f.buffer, contentType: kind === 'pdf' ? 'application/pdf' : 'application/xml; charset=utf-8', filename: `nfe-${String(inv.number ?? inv.id).replace(/[^\w-]/g, '')}.${kind}` }
+    return { buffer: f.buffer, contentType: kind === 'pdf' ? 'application/pdf' : 'application/xml; charset=utf-8', filename: `${inv.payload?.model ?? 'nfe'}-${String(inv.number ?? inv.id).replace(/[^\w-]/g, '')}.${kind}` }
   }
 
   /* ── webhooks ── */
@@ -354,6 +408,6 @@ export function createService({ repo, registry, vault, logger, config = {}, now 
 
   const usage = async (tenant, range) => repo.getUsage(tenant, range)
 
-  return { createCompany, listCompanies, getCompany, emit, refresh, cancel, correct, listEvents, document, handleWebhook, reconcileDue, reconcileInvoice,
+  return { configureNfce, configureSimples, putCertificate, deliverCertificate, certificateStatus, removeCertificate, certificateLog, claimCertificateAlerts, createCompany, listCompanies, getCompany, emit, refresh, cancel, correct, listEvents, document, handleWebhook, reconcileDue, reconcileInvoice,
     startReconciler, stopReconciler, getInvoice: getInvoiceView, listInvoices, usage, invoiceView, companyView, eventView, _canTransition: canTransition }
 }

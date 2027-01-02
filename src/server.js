@@ -15,13 +15,14 @@ import { createBaseService } from './base/service.js'
 import { createProfileService } from './base/profiles.js'
 import { createEngine } from './base/engine.js'
 import { createAdminAuth } from './admin/auth.js'
+import { createCertifyClient } from './certify/app.js'
 import { createAuraPayBilling, createAuraPayClient } from './integrations/aurapay.js'
 
 export async function buildApp(env = process.env, overrides = {}) {
   const config = loadConfig(env)
   assertConfig(config)
   const logger = overrides.logger ?? createLogger()
-  for (const s of [config.serviceSecret, config.vaultKey, config.spedy.titularApiKey, ...config.spedy.webhookSecrets, config.aurapay.apiKey, ...config.aurapay.secrets]) registerSecret(s)
+  for (const s of [config.serviceSecret, config.vaultKey, config.certify.secret, config.spedy.titularApiKey, ...config.spedy.webhookSecrets, config.aurapay.apiKey, ...config.aurapay.secrets]) registerSecret(s)
 
   const repo = overrides.repo ?? await createRepo(config)
   if (repo.kind === 'pg' && config.autoMigrate) {
@@ -31,7 +32,7 @@ export async function buildApp(env = process.env, overrides = {}) {
   const vault = createVault({ key: config.vaultKey, allowDerivedKey: !config.production, fallback: config.serviceSecret })
   const limiter = overrides.limiter ?? createLimiter(config.rate)
   const registry = overrides.registry ?? defaultRegistry({ config, limiter })
-  const service = createService({ repo, registry, vault, logger, config, ...overrides.service })
+  const service = createService({ repo, registry, vault, logger, config, certify: overrides.certify ?? createCertifyClient(config.certify), ...overrides.service })
   const auth = createServiceAuth({ master: config.serviceSecret, allowShared: config.allowSharedSigning })
   const aurapayClient = overrides.aurapayClient ?? createAuraPayClient({ baseUrl: config.aurapay.baseUrl, apiKey: config.aurapay.apiKey })
   const aurapayBilling = createAuraPayBilling({ service, cfg: { ...config.aurapay, client: aurapayClient }, logger })

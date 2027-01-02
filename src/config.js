@@ -35,6 +35,8 @@ export function loadConfig(env = process.env) {
       titularApiKey: env.SPEDY_TITULAR_API_KEY || undefined,   // chave titular (AuraWorx): só para criar empresas
       webhookSecrets: String(env.SPEDY_WEBHOOK_SECRETS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     },
+    // AuraCertify (cofre de certificados): serviço interno, sem rota pública
+    certify: { url: env.AURACERTIFY_URL || undefined, secret: env.AURACERTIFY_SERVICE_SECRET || undefined },
     enableMock: bool(env.AURAFISCAL_ENABLE_MOCK, !production),
     // limites do provedor (Spedy: 60/min e 5/s por chave)
     rate: { perMinute: int(env.AURAFISCAL_RATE_PER_MIN, 60), perSecond: int(env.AURAFISCAL_RATE_PER_SEC, 5),

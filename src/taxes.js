@@ -58,10 +58,9 @@ export const CHARGE_START = '2027-03-01'
 export const RATES_UNTIL = '2027-12-31'
 export const isCharged = (date) => date >= CHARGE_START
 
-/** Motivo para recusar a data por inteiro, ou null. O mesmo no motor e na emissão de NF-e. */
-export function periodProblem(date, regime) {
+/** Motivo para recusar a data por inteiro, ou null. O mesmo no motor e na emissão de NF-e e NFC-e. O Simples desde 01/03/2027 está em simples.js. */
+export function periodProblem(date) {
   if (date > RATES_UNTIL) return 'As alíquotas de CBS e IBS conhecidas valem até 31/12/2027. As de 2028 ainda não estão no AuraFiscal.'
-  if (isCharged(date) && !isNormalRegime(regime)) return 'A partir de 01/03/2027 a nota do Simples leva o CBS e o IBS pela alíquota efetiva da empresa no Simples, que o AuraFiscal ainda não calcula.'
   return null
 }
 

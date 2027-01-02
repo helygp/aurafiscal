@@ -98,7 +98,8 @@ export function decideItem({ item, profile, op, date, fromUf, toUf, nonTaxpayer,
   } else {
     if (!r.csosn) problems.push('O perfil não informa o CSOSN.')
     if (r.ipiCst) alerts.push('No Simples o IPI vai no DAS: o CST de IPI do perfil não é usado na nota.')
-    taxes = { pis: { cst: r.pisCst ?? '49' }, cofins: { cst: r.cofinsCst ?? '49' } }
+    // desde 01/03/2027 PIS e COFINS não existem; a alíquota efetiva do Simples é da empresa e entra na emissão (simples.js)
+    taxes = isCharged(date) ? (profile.regime === 'mei' ? {} : { ibsCbs: { cst: r.ibsCbs?.cst ?? '000', classification: r.ibsCbs?.classification ?? '000001' } }) : { pis: { cst: r.pisCst ?? '49' }, cofins: { cst: r.cofinsCst ?? '49' } }
   }
   if (problems.length) return { problems, alerts }
   return { problems, alerts, computed, decision: { code: item.code, ncm: item.ncm, operation: op, cfop: c.cfop, csosn: normal ? null : r.csosn, cest, taxes, rule: x ? { ncm: x.ncm, note: x.note ?? null } : { ncm: null, note: null } } }
@@ -128,7 +129,7 @@ export function createEngine({ profiles, base }) {
     const nonTaxpayer = buyer.ieIndicator === 9, finalConsumer = buyer.finalConsumer ?? nonTaxpayer
     const problems = [], alerts = [], fail = () => { throw new HttpError(422, 'As regras não cobrem esta venda por completo. Nada foi calculado.', { code: 'not_covered', problems }) }
     if (date < COVERED_FROM) problems.push({ scope: 'operacao', message: 'O motor cobre vendas a partir de 01/01/2026.' })
-    const period = periodProblem(date, issuer.regime); if (period) problems.push({ scope: 'operacao', message: period })
+    const period = periodProblem(date); if (period) problems.push({ scope: 'operacao', message: period })
     if (nonTaxpayer && !finalConsumer) problems.push({ scope: 'destinatario', message: 'Venda a não contribuinte é sempre a consumidor final.' })
     f.items.forEach((i, n) => { if (!(i.operation ?? f.operation)) problems.push({ scope: 'itens', item: n + 1, message: 'Informe a operação (na venda ou no item).' }) })
     if (problems.length) fail()

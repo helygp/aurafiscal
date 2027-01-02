@@ -13,6 +13,7 @@ export async function startSpedySim({ keys = ['spedy-key-A-123456', 'spedy-key-B
     intercept: null,             // (req) => { status, body?, headers? } | undefined — roda ANTES do tratamento normal
     docMode: 'direct',           // direct | link-private | link-http | redirect-private
     companyCnpj: '11222333000181',
+    settings: { general: { decimalPrecision: 2 }, productInvoice: { series: '1' }, consumerInvoice: null },
     url: '', close: null,
     byIntegration: (id) => [...sim.invoices.values()].find((i) => i.integrationId === id),
     setStatus(id, status, extra = {}) { const i = sim.invoices.get(id); Object.assign(i, { status }, extra); return i },
@@ -39,8 +40,8 @@ export async function startSpedySim({ keys = ['spedy-key-A-123456', 'spedy-key-B
     if (!sim.keys.has(String(req.headers['x-api-key']))) return send(res, 403, { message: 'Chave de API inválida' })
 
     let m
-    const res2 = path.match(/^\/(product-invoices|service-invoices)(.*)$/)
-    const kindModel = res2?.[1] === 'service-invoices' ? 'serviceInvoice' : 'productInvoice'
+    const res2 = path.match(/^\/(product-invoices|consumer-invoices|service-invoices)(.*)$/)
+    const kindModel = { 'service-invoices': 'serviceInvoice', 'consumer-invoices': 'consumerInvoice' }[res2?.[1]] ?? 'productInvoice'
     const rpath = res2 ? '/product-invoices' + res2[2] : path   // as duas famílias têm as mesmas rotas no simulador
     if (req.method === 'POST' && rpath === '/product-invoices') {
       if (!body?.integrationId) return send(res, 400, { message: 'integrationId obrigatório (teste)' })
@@ -83,6 +84,10 @@ export async function startSpedySim({ keys = ['spedy-key-A-123456', 'spedy-key-B
       if (sim.docMode === 'link-public') return send(res, 200, { uri: 'https://files.example.com/nfe.' + kind })
       return kind === 'pdf' ? send(res, 200, Buffer.from('%PDF-1.4 teste'), { 'Content-Type': 'application/pdf' }) : send(res, 200, Buffer.from('<nfe/>'), { 'Content-Type': 'application/xml' })
     }
+    if (req.method === 'GET' && path === '/companies') return send(res, 200, { items: [{ id: 'outra', federalTaxNumber: '00000000000191' }, { id: 'co-1', federalTaxNumber: sim.companyCnpj }], hasNext: false })
+    if (path === '/companies/co-1/settings' && req.method === 'GET') return send(res, 200, sim.settings)
+    if (path === '/companies/co-1/settings' && req.method === 'PUT') { sim.settings = body; return send(res, 200, body) }
+    if (path === '/companies/co-1/certificates' && req.method === 'POST') { sim.certUpload = raw; return send(res, 200, { id: 'cert-1', expirationAt: '2027-12-01T00:00:00Z' }) }
     send(res, 404, { message: 'rota desconhecida no simulador' })
   })
 
