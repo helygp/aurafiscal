@@ -3,7 +3,7 @@ import { validateInvoicePayload } from '/app/src/validate.js'
 import { createSpedyGateway } from '/app/src/gateways/spedy.js'
 const key = process.env.K, B = 'https://sandbox-api.spedy.com.br/v1', ID = '7bda0964-2b67-42cf-a0fe-b5270120cc99', wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const set = await (await fetch(`${B}/companies/${ID}/settings`, { headers: { 'X-Api-Key': key } })).json(); if (set.productInvoice?.environmentType !== 'development') throw new Error('não é homologação: parado')
-const limiter = { schedule: async (_k, fn) => { await wait(700); return fn() } }, gw = createSpedyGateway({ baseUrls: { sandbox: B }, limiter })
+const limiter = { schedule: async (_k, fn) => { await wait(700); return fn() }, acquire: () => wait(700) }, gw = createSpedyGateway({ baseUrls: { sandbox: B }, limiter })
 const addr = { street: 'RUA DINAMERICO BAPTISTA PEREIRA', number: '1545', district: 'RESIDENCIAL MEIRELLES', city: 'Franca', state: 'SP', zip: '14407260', cityIbge: '3516200' }
 const company = { id: 'aw', cnpj: '69677407000154', legalName: 'PASQUAL TECNOLOGIA & SERVICOS LTDA', taxRegime: 'simples', stateRegistration: '162698730114', address: addr, config: {} }, ctx = { company, secrets: { apiKey: key }, environment: 'sandbox' }
 const run = Date.now().toString(36), item = (o = {}) => ({ code: 'FASH-TESTE', description: 'Vestido de teste', ncm: '62044300', origin: 0, unit: 'UN', qty: 2, unitPrice: 50, total: 100, cfop: '5102', csosn: '102', ...o })
