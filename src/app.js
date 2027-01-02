@@ -46,6 +46,7 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
   app.use((_req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); next() })
 
   app.get('/health', wrap(async (_req, res) => {
+    if (app.locals.draining) return res.status(503).json({ ok: false, draining: true })   // saindo: o Traefik para de mandar gente para cá
     let db = true
     try { await repo.ping() } catch { db = false }
     res.status(db ? 200 : 503).json({ ok: db, service: 'aurafiscal', repo: repo.kind, db })

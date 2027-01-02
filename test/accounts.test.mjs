@@ -29,3 +29,8 @@ describe('conta titular no painel', () => {
     await a('DELETE', '/accounts/spedy/sandbox'); assert.equal(await env.accounts.key('spedy', 'sandbox'), SERVER)
   })
 })
+
+test('saindo de serviço, a saúde responde 503 e o resto segue atendendo', async () => {
+  const env = await makeEnv(); assert.equal((await env.call('GET', '/health', { noAuth: true })).status, 200); env.app.locals.draining = true
+  assert.equal((await env.call('GET', '/health', { noAuth: true })).status, 503); assert.equal((await env.call('GET', '/v1/companies')).status, 200); await env.close()
+})

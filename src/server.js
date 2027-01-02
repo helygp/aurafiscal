@@ -60,5 +60,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     server.close(async () => { try { await repo.close?.() } finally { process.exit(0) } })
     setTimeout(() => process.exit(1), 10_000).unref()
   }
+  // a publicação avisa antes de parar (deploy/staging2.sh): segue atendendo, mas some do roteador
+  process.on('SIGUSR2', () => { app.locals.draining = true; logger.info('saindo de serviço: ainda atende, não recebe novos') })
   process.on('SIGTERM', () => stop('SIGTERM')); process.on('SIGINT', () => stop('SIGINT'))
 }

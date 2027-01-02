@@ -25,10 +25,14 @@ undo() { say "novo não ficou saudável: o atual segue no ar"; docker logs --tai
 healthy $NEXT || undo
 docker exec $NEXT node -e "Promise.all(['/health','/admin/'].map(p=>fetch('http://127.0.0.1:'+(process.env.PORT||3010)+p).then(r=>{if(!r.ok)throw Error(p+' '+r.status)}))).catch(e=>{console.error(e.message);process.exit(1)})" || undo
 # o nome que a API usa passa a responder pelos dois; só então o antigo sai, terminando o que já começou
-docker network connect --alias $C $NET $NEXT; sleep 3
-docker stop -t 15 $C >/dev/null
-if ! docker run --rm --network $NET "$IMG" node -e "fetch('http://$C:3010/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then say "novo não responde pelo nome: religando o anterior"; docker start $C >/dev/null; docker rm -f $NEXT >/dev/null; exit 1; fi
+docker network connect --alias $C $NET $NEXT; sleep 2
+# o antigo perde o nome (a API já não o acha), avisa que está saindo (o Traefik o tira da rota) e só então para
+LEFT=$C-saindo; docker rm -f $LEFT >/dev/null 2>&1 || true; docker rename $C $LEFT
+back() { say "$1: religando o anterior"; docker rename $LEFT $C; docker start $C >/dev/null 2>&1 || true; docker rm -f $NEXT >/dev/null; exit 1; }
+if docker exec $LEFT grep -q SIGUSR2 src/server.js; then docker kill --signal=USR2 $LEFT >/dev/null; i=0; while [ $i -lt 25 ] && [ "$(state $LEFT)" = healthy ]; do i=$((i+1)); sleep 2; done; sleep 2; fi
+docker stop -t 15 $LEFT >/dev/null
+if ! docker run --rm --network $NET "$IMG" node -e "fetch('http://$C:3010/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then back "novo não responde pelo nome"; fi
 docker rm -f $PREV >/dev/null 2>&1 || true
-docker rename $C $PREV; docker rename $NEXT $C; say "no ar: $IMG. Anterior guardado em $PREV ($OLD_IMG)"
+docker rename $LEFT $PREV; docker rename $NEXT $C; say "no ar: $IMG. Anterior guardado em $PREV ($OLD_IMG)"
 # imagens antigas: ficam as 5 últimas e as que algum container usa
 docker images aurafiscal --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}' | sort -r | tail -n +6 | cut -d'|' -f2 | while read -r i; do [ -z "$(docker ps -aq --filter "ancestor=$i")" ] && docker rmi "$i" >/dev/null 2>&1 && say "imagem antiga removida: $i" || true; done
