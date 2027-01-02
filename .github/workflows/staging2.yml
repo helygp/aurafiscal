@@ -1,0 +1,26 @@
+# Push na branch staging2: testa e, se passar, publica na staging2 sem queda (deploy/staging2.sh). Produção não sai daqui.
+name: staging2
+on:
+  push:
+    branches: [staging2]
+permissions:
+  contents: read
+concurrency:
+  group: deploy-staging2
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+  deploy:
+    needs: test
+    runs-on: [self-hosted, aurafiscal-vps]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh deploy/staging2.sh "$GITHUB_SHA"

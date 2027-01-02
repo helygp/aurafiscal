@@ -14,10 +14,17 @@ export function createMemoryRepo({ now = () => new Date() } = {}) {
   const companies = new Map(), invoices = new Map(), events = new Map(), deliveries = new Map(), usage = new Map()
   const id = () => crypto.randomUUID()
 
+  const accounts = new Map()
   return {
     kind: 'memory',
     async ping() { return true },
     _dump: () => ({ companies, invoices, events, deliveries, usage }),   // só para testes
+
+    /* ── conta titular por provedor ── */
+    async getAccount(p, e) { return accounts.get(`${p}:${e}`) ?? null },
+    async listAccounts() { return [...accounts.values()].map((a) => ({ ...a })) },
+    async saveAccount(a) { accounts.set(`${a.provider}:${a.environment}`, { ...a, updatedAt: now() }) },
+    async deleteAccount(p, e) { accounts.delete(`${p}:${e}`) },
 
     /* ── empresas ── */
     async insertCompany(c) {

@@ -7,6 +7,7 @@ import { createLogger, registerSecret } from './log.js'
 import { createRepo } from './repo/index.js'
 import { createVault } from './vault.js'
 import { createLimiter } from './limiter.js'
+import { createAccounts } from './accounts.js'
 import { defaultRegistry } from './gateways/index.js'
 import { createService } from './service.js'
 import { createServiceAuth } from './auth.js'
@@ -31,7 +32,9 @@ export async function buildApp(env = process.env, overrides = {}) {
   }
   const vault = createVault({ key: config.vaultKey, allowDerivedKey: !config.production, fallback: config.serviceSecret })
   const limiter = overrides.limiter ?? createLimiter(config.rate)
-  const registry = overrides.registry ?? defaultRegistry({ config, limiter })
+  // a chave do servidor vale para o ambiente de teste e o de produção, como antes; a gravada no painel vence
+  const k = config.spedy.titularApiKey, accounts = createAccounts({ repo, vault, registry: () => registry, envKeys: { spedy: { sandbox: k, production: k } } })
+  const registry = overrides.registry ?? defaultRegistry({ config, limiter, titularKey: (environment) => accounts.key('spedy', environment), ...overrides.gateways })
   const service = createService({ repo, registry, vault, logger, config, certify: overrides.certify ?? createCertifyClient(config.certify), ...overrides.service })
   const auth = createServiceAuth({ master: config.serviceSecret, allowShared: config.allowSharedSigning })
   const aurapayClient = overrides.aurapayClient ?? createAuraPayClient({ baseUrl: config.aurapay.baseUrl, apiKey: config.aurapay.apiKey })
@@ -41,8 +44,8 @@ export async function buildApp(env = process.env, overrides = {}) {
   const profiles = createProfileService({ repo: baseRepo, base, today: base.today })
   const engine = createEngine({ profiles, base })
   const adminAuth = createAdminAuth({ master: config.serviceSecret, users: config.adminUsers, secure: config.production })
-  const app = createApp({ service, auth, repo, logger, aurapayBilling, base, profiles, engine, adminAuth })
-  return { app, base, profiles, engine, service, config, repo, logger }
+  const app = createApp({ service, auth, repo, logger, aurapayBilling, base, profiles, engine, adminAuth, accounts })
+  return { app, accounts, registry, base, profiles, engine, service, config, repo, logger }
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {

@@ -9,7 +9,7 @@ const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-export function createAdminRouter({ adminAuth, base, profiles, loginLimit }) {
+export function createAdminRouter({ adminAuth, base, profiles, accounts, loginLimit }) {
   const r = express.Router()
   r.use((_req, res, next) => { res.set('Content-Security-Policy', CSP); next() })
   const api = express.Router()
@@ -22,7 +22,7 @@ export function createAdminRouter({ adminAuth, base, profiles, loginLimit }) {
   }))
   api.post('/logout', (_req, res) => res.set('Set-Cookie', adminAuth.clearCookie()).json({ ok: true }))
   api.use(wrap(async (req, _res, next) => { req.user = await adminAuth.session(req); next(req.user ? undefined : new HttpError(401, 'Entre para continuar.', { code: 'unauthorized' })) }))
-  const admin = (req, _res, next) => next(req.user.role === 'admin' ? undefined : new HttpError(403, 'Só o administrador pode carregar tabelas.', { code: 'forbidden' }))
+  const admin = (req, _res, next) => next(req.user.role === 'admin' ? undefined : new HttpError(403, 'Só o administrador pode fazer isto.', { code: 'forbidden' }))
 
   api.get('/me', (req, res) => res.json({ user: req.user, today: base.today(), ufs: UFS, operations: Object.entries(OPERATIONS).map(([id, o]) => ({ id, label: o.label })) }))
   api.get('/base', wrap(async (_req, res) => res.json({ sources: await base.status(), loads: await base.listLoads({ limit: 30 }) })))
@@ -43,6 +43,9 @@ export function createAdminRouter({ adminAuth, base, profiles, loginLimit }) {
   api.post('/profiles/:id/approve', wrap(async (req, res) => res.json({ profile: await profiles.approve(req.params.id, req.user.email) })))
   api.post('/profiles/:id/version', wrap(async (req, res) => res.status(201).json({ profile: await profiles.newVersion(req.params.id, req.user.email) })))
   api.post('/profiles/:id/archive', wrap(async (req, res) => res.json({ profile: await profiles.archive(req.params.id, req.user.email) })))
+  api.get('/accounts', admin, wrap(async (_req, res) => res.json({ accounts: await accounts.list() })))
+  api.put('/accounts/:provider/:environment', admin, wrap(async (req, res) => { const r = await accounts.save(req.params.provider, req.params.environment, req.body?.apiKey, req.user.email); res.json({ ...r, accounts: await accounts.list() }) }))
+  api.delete('/accounts/:provider/:environment', admin, wrap(async (req, res) => { await accounts.remove(req.params.provider, req.params.environment); res.json({ accounts: await accounts.list() }) }))
   api.use((_req, _res, next) => next(new HttpError(404, 'Rota não encontrada.', { code: 'not_found' })))
   r.use('/api', api)
   r.use(express.static(PUBLIC, { cacheControl: false }))

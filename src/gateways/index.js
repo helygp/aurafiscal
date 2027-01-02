@@ -35,9 +35,9 @@ export function createGatewayRegistry({ gateways }) {
 }
 
 /** Registro padrão a partir da config. `fetchImpl`/`resolve`/`getUntrusted` injetáveis para testes. */
-export function defaultRegistry({ config, limiter, fetchImpl, resolve, getUntrusted }) {
+export function defaultRegistry({ config, limiter, titularKey, fetchImpl, resolve, getUntrusted }) {
   const gateways = {
-    spedy: createSpedyGateway({ baseUrls: config.spedy.baseUrls, limiter, fetchImpl, titularApiKey: config.spedy.titularApiKey,
+    spedy: createSpedyGateway({ baseUrls: config.spedy.baseUrls, limiter, fetchImpl, titularApiKey: config.spedy.titularApiKey, titularKey,
       webhookSecrets: config.spedy.webhookSecrets, toleranceSec: config.webhookToleranceSec, resolve, getUntrusted }),
     secondary: createSecondaryGateway(),
   }

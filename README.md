@@ -201,6 +201,13 @@ DATABASE_URL=postgres://… npm run migrate
 - **AuraCertify** (`src/certify`): cofre de certificados A1, processo próprio (`node src/certify/server.js`, porta 3020), banco no schema `auracertify`, **sem rota pública**. Variáveis: `AURACERTIFY_KEY` (só nele), `AURACERTIFY_SERVICE_SECRET` (nele e no AuraFiscal), `DATABASE_URL`, `PORT=3020` (a imagem vem com 3010, que é a do AuraFiscal); no AuraFiscal, `AURACERTIFY_URL`. `AURACERTIFY_ALLOW_TEST_CERTS=true` só em teste. Perder `AURACERTIFY_KEY` é perder os certificados guardados.
 - Não provado com documento real: envio do certificado e configuração da NFC-e no Spedy exigem conta titular e um A1 válido.
 
+## Publicação na staging2 (automática, sem queda)
+
+Push na branch `staging2` roda os testes e publica com `deploy/staging2.sh`: o novo sobe ao lado do atual, só assume depois de saudável, e o anterior fica parado em `aurafiscal-staging2-previous`. Se falhar, o atual segue. O Hely autorizou em 02/01/2027 publicar na staging2 sem perguntar a cada vez; **produção continua exigindo "pode publicar"**.
+Voltar à mão: `docker stop aurafiscal-staging2`, renomear e religar o `-previous`.
+Chave da conta titular da Spedy: painel › Provedor (só admin), ou `… | node src/admin/provider-key.js spedy sandbox "quem"`. Não exige recriar o container; a variável `SPEDY_TITULAR_API_KEY` vale só quando não há chave gravada.
+Variável de ambiente nova ainda exige recriar o container à mão.
+
 ## Deploy (futuro — NÃO feito)
 
 O `Dockerfile` (node:22-bookworm-slim, usuário `node`, healthcheck em Node) **não tem labels Traefik** de propósito.

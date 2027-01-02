@@ -17,6 +17,7 @@ export const toCompany = (r) => r && ({
   taxRegime: r.tax_regime, stateRegistration: r.state_registration, email: r.email, address: r.address, config: r.config ?? {}, secretsEnc: r.secrets_enc,
   providerRef: r.provider_ref, productionEnabled: r.production_enabled, active: r.active, createdAt: r.created_at, updatedAt: r.updated_at,
 })
+const toAccount = (r) => r && ({ provider: r.provider, environment: r.environment, secretsEnc: r.secrets_enc, hint: r.hint, updatedBy: r.updated_by, updatedAt: r.updated_at })
 export const toInvoice = (r) => r && ({
   id: r.id, tenantSlug: r.tenant_slug, companyId: r.company_id, idempotencyKey: r.idempotency_key, requestHash: r.request_hash, orderRef: r.order_ref,
   provider: r.provider, environment: r.environment, status: r.status, denied: r.denied, externalId: r.external_id, number: r.number, series: r.series,
@@ -39,6 +40,12 @@ export function createPgRepo({ pool, pgConfig } = {}) {
     kind: 'pg', pool: p,
     async ping() { await q('SELECT 1'); return true },
     async close() { await p.end() },
+
+    /* ── conta titular por provedor (sem tenant: é da AuraWorx) ── */
+    async getAccount(provider, environment) { const { rows: [r] } = await q(`SELECT * FROM ${S}.provider_accounts WHERE provider=$1 AND environment=$2`, [provider, environment]); return toAccount(r) ?? null },
+    async listAccounts() { return (await q(`SELECT * FROM ${S}.provider_accounts`)).rows.map(toAccount) },
+    async saveAccount(a) { await q(`INSERT INTO ${S}.provider_accounts (provider, environment, secrets_enc, hint, updated_by) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (provider, environment) DO UPDATE SET secrets_enc=$3, hint=$4, updated_by=$5, updated_at=now()`, [a.provider, a.environment, a.secretsEnc, a.hint, a.updatedBy]) },
+    async deleteAccount(provider, environment) { await q(`DELETE FROM ${S}.provider_accounts WHERE provider=$1 AND environment=$2`, [provider, environment]) },
 
     /* ── empresas ── */
     async insertCompany(c) {

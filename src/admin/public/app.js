@@ -54,10 +54,10 @@ function showLogin() {
     h('div', { cls: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), 'AuraFiscal'), msg, field('E-mail', email), field('Senha', pw), btn)))
   email.focus()
 }
-const NAV = [['consulta', 'Consulta'], ['perfis', 'Perfis fiscais'], ['base', 'Base pública']]
+const NAV = () => [['consulta', 'Consulta'], ['perfis', 'Perfis fiscais'], ['base', 'Base pública'], ...(me.user.role === 'admin' ? [['provedor', 'Provedor']] : [])]
 function shell(active, ...content) {
   $app.replaceChildren(h('div', { cls: 'shell' }, h('nav', { cls: 'side', 'aria-label': 'Principal' }, h('div', { cls: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), 'AuraFiscal'),
-    NAV.map(([id, l]) => h('a', { href: `#/${id}`, 'aria-current': id === active ? 'page' : null }, l)),
+    NAV().map(([id, l]) => h('a', { href: `#/${id}`, 'aria-current': id === active ? 'page' : null }, l)),
     h('div', { cls: 'who' }, h('p', {}, me.user.name), h('button', { cls: 'btn link', onclick: async () => { await api('/logout', { method: 'POST' }).catch(() => {}); me = null; showLogin() } }, 'Sair'))),
   h('main', {}, content)))
 }
@@ -216,7 +216,22 @@ async function pageProfile(id) {
   if (d.versions.length > 1) main.append(h('br', {}), h('div', { cls: 'panel flush' }, h('h2', {}, 'Versões'), table(['Versão', 'Vigência', 'Situação', 'Aprovada por'], d.versions.map((v) => goRow(`#/perfis/${v.id}`, h('td', {}, h('a', { href: `#/perfis/${v.id}` }, `Versão ${v.version}`)), h('td', {}, span(v.validFrom, v.validTo)), h('td', {}, pTag(v)), h('td', {}, v.approvedBy ?? ''))))))
 }
 
-const PAGES = { consulta: pageSearch, base: pageBase, perfis: pageProfiles }
+/* ── Provedor: chave da conta titular ── */
+const ENV = { sandbox: ['Testes', 'Notas sem valor fiscal.'], production: ['Produção', 'Notas de verdade, com valor fiscal.'] }
+async function pageAccounts() {
+  if (me.user.role !== 'admin') return pageSearch(undefined, new URLSearchParams())
+  const list = h('div', { cls: 'stack' }); shell('provedor', head('Provedor', 'Chave da conta da AuraWorx na Spedy. Serve para cadastrar empresas, enviar certificado e configurar a NFC-e. Trocar aqui vale na hora.'), list)
+  const draw = (accounts) => list.replaceChildren(...accounts.map((a) => {
+    const [name, text] = ENV[a.environment], key = h('input', { type: 'password', autocomplete: 'off', required: true, maxlength: 200 }), msg = h('div', {}), btn = h('button', { cls: 'btn main', type: 'submit' }, a.source ? 'Trocar a chave' : 'Guardar a chave')
+    const send = busy(btn, 'Conferindo…', async () => { msg.replaceChildren(); try { const r = await api(`/accounts/${a.provider}/${a.environment}`, { method: 'PUT', body: { apiKey: key.value } }); toast(`Chave guardada. Empresas na conta: ${r.companies}.`); draw(r.accounts) } catch (e) { msg.replaceChildren(problemBox(e)) } })
+    return h('section', { cls: 'panel' }, h('h2', {}, `Spedy: ${name}`), h('p', { cls: 'mut' }, text), h('p', {}, a.source === 'painel' ? `Chave com final ${a.hint}, guardada por ${a.updatedBy} em ${when(a.updatedAt)}.` : a.source ? `Usando a chave do servidor, com final ${a.hint}.` : 'Sem chave.'), msg,
+      h('form', { cls: 'grid', onsubmit: (e) => { e.preventDefault(); send() } }, field('Chave de API', key, 'É conferida na Spedy antes de guardar. Depois não aparece mais.', 'span2'), h('div', { cls: 'row end' },
+        a.source === 'painel' && h('button', { cls: 'btn bad', type: 'button', onclick: () => confirmDialog(`Apagar a chave de ${name.toLowerCase()}? As empresas já cadastradas seguem emitindo.`, 'Apagar', () => api(`/accounts/${a.provider}/${a.environment}`, { method: 'DELETE' }).then((r) => { toast('Chave apagada.'); draw(r.accounts) }).catch((e) => msg.replaceChildren(problemBox(e))), true) }, 'Apagar'), btn)))
+  }))
+  try { draw((await api('/accounts')).accounts) } catch (e) { list.replaceChildren(problemBox(e)) }
+}
+
+const PAGES = { consulta: pageSearch, base: pageBase, perfis: pageProfiles, provedor: pageAccounts }
 function route() {
   if (!me) return
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?'), [page, arg] = path.split('/')

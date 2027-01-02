@@ -39,7 +39,7 @@ function fixedWindow({ max, windowMs, keyFn, now = () => Date.now() }) {
 const ID_RE = /^[\w-]{1,64}$/
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
 
-export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling, base, profiles, engine, adminAuth }) {
+export function createApp({ service, auth, repo, logger, limits = {}, aurapayBilling, base, profiles, engine, adminAuth, accounts }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
@@ -70,7 +70,7 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
     }))
 
   app.use(express.json({ limit: '1mb' }))
-  if (adminAuth?.enabled) app.use('/admin', createAdminRouter({ adminAuth, base, profiles,
+  if (adminAuth?.enabled) app.use('/admin', createAdminRouter({ adminAuth, base, profiles, accounts,
     loginLimit: fixedWindow({ max: limits.loginPerMin ?? 10, windowMs: 60_000, keyFn: (req) => `login:${req.ip}` }) }))
   const v1 = express.Router()
   v1.use(auth.middleware)

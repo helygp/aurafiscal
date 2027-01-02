@@ -84,7 +84,7 @@ function errText(r, secrets) {
   return `Spedy respondeu ${r.status}: ${sanitizeMessage(msg, secrets)}`
 }
 
-export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titularApiKey, webhookSecrets = [], toleranceSec = 300, ieIndicatorMap = IE_INDICATOR, resolve, getUntrusted } = {}) {
+export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titularApiKey, titularKey = async () => titularApiKey, webhookSecrets = [], toleranceSec = 300, ieIndicatorMap = IE_INDICATOR, resolve, getUntrusted } = {}) {
   const base = (ctx) => String(baseUrls[ctx.environment] ?? baseUrls.sandbox).replace(/\/+$/, '')
   const keyOf = (ctx) => ctx.secrets?.apiKey
 
@@ -104,14 +104,15 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
 
   /** Id da empresa no Spedy: o gravado, ou o achado pelo CNPJ na conta titular (a listagem não filtra: confere um a um). */
   async function companyRef(ctx) {
-    if (!titularApiKey) return { status: 409, error: 'A chave da conta titular do Spedy (SPEDY_TITULAR_API_KEY) não está configurada neste servidor.' }
-    if (ctx.company.providerRef) return { id: ctx.company.providerRef }
+    const titularApiKey = await titularKey(ctx.environment)
+    if (!titularApiKey) return { status: 409, error: 'Falta a chave da conta titular da Spedy. Cadastre no painel do AuraFiscal, em Provedor.' }
+    if (ctx.company.providerRef) return { id: ctx.company.providerRef, titularApiKey }
     for (let page = 1; page <= 20; page++) {
       const r = await http(ctx, 'GET', `/companies?page=${page}&pageSize=100`, undefined, { apiKey: titularApiKey, schedKey: 'titular', idempotent: true })
       if (!r.ok) return { status: 502, error: errText(r, { titularApiKey }) }
       const list = Array.isArray(r.json) ? r.json : (r.json?.items ?? r.json?.data ?? [])
       const hit = list.find((c) => String(c?.federalTaxNumber ?? '').replace(/\D/g, '') === ctx.company.cnpj)
-      if (hit?.id) return { id: String(hit.id) }
+      if (hit?.id) return { id: String(hit.id), titularApiKey }
       if (!list.length || !r.json?.hasNext) break
     }
     return { status: 409, error: 'Esta empresa não está cadastrada na conta titular do Spedy.' }
@@ -276,9 +277,16 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
         { headers: { 'X-Api-Key': keyOf(ctx), Accept: '*/*' }, trustedOrigin: base(ctx), fetchImpl, resolve, getUntrusted, secrets: ctx.secrets })
     },
 
+    /** A chave abre a conta neste ambiente? Só leitura. */
+    async checkAccount({ environment, apiKey }) {
+      const r = await http({ environment }, 'GET', '/companies?page=1&pageSize=1', undefined, { apiKey, schedKey: 'titular', idempotent: true })
+      return r.ok ? { ok: true, companies: Number(r.json?.totalCount ?? r.json?.items?.length ?? 0) } : { ok: false, status: r.status }
+    },
+
     /** Cria a empresa na conta titular da AuraWorx. VALIDAR NO SANDBOX: o corpo/retorno de POST /companies não foi confirmado. */
     async provisionCompany(ctx, company) {
-      if (!titularApiKey) return { ok: false, status: 501, error: 'Chave titular do Spedy (SPEDY_TITULAR_API_KEY) não configurada: informe providerApiKey da empresa.' }
+      const titularApiKey = await titularKey(ctx.environment)
+      if (!titularApiKey) return { ok: false, status: 501, error: 'Falta a chave da conta titular da Spedy (painel do AuraFiscal, em Provedor). Sem ela, informe a chave da empresa (providerApiKey).' }
       const r = await http(ctx, 'POST', '/companies', {
         name: company.legalName, tradeName: company.tradeName || undefined, federalTaxNumber: company.cnpj, email: company.email || undefined,
         taxRegime: company.taxRegime === 'mei' ? 'simplesNacionalMEI' : ['presumido', 'real'].includes(company.taxRegime) ? 'regimeNormal' : 'simplesNacional', stateTaxNumber: company.stateRegistration || undefined,
@@ -293,7 +301,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     /** Envia o A1 à empresa no Spedy. O arquivo só passa pela memória. Exige a chave titular. */
     async sendCertificate(ctx, { pfx, password }) {
       const ref = await companyRef(ctx); if (ref.error) return { ok: false, status: ref.status, error: ref.error }
-      const form = new FormData()
+      const { titularApiKey } = ref, form = new FormData()
       form.append('certificateFile', new Blob([pfx], { type: 'application/x-pkcs12' }), 'certificado.pfx'); form.append('password', password)
       const r = await http(ctx, 'POST', `/companies/${encodeURIComponent(ref.id)}/certificates`, form, { apiKey: titularApiKey, schedKey: 'titular' })
       if (!r.ok) return { ok: false, status: 502, network: isAmbiguous(r), error: errText(r, { titularApiKey, password }) }
@@ -303,7 +311,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     /** Série e CSC da NFC-e. O PUT grava o objeto inteiro: lê, troca só o bloco da NFC-e e devolve o resto igual. */
     async configureConsumer(ctx, { series, nextNumber, tokenId, csc, allowOfflineContingency }) {
       const ref = await companyRef(ctx); if (ref.error) return { ok: false, status: ref.status, error: ref.error }
-      const opts = { apiKey: titularApiKey, schedKey: 'titular' }, url = `/companies/${encodeURIComponent(ref.id)}/settings`
+      const { titularApiKey } = ref, opts = { apiKey: titularApiKey, schedKey: 'titular' }, url = `/companies/${encodeURIComponent(ref.id)}/settings`
       const cur = await http(ctx, 'GET', url, undefined, { ...opts, idempotent: true })
       if (!cur.ok || !cur.json || typeof cur.json !== 'object') return { ok: false, status: 502, error: errText(cur, { titularApiKey }) }
       const was = cur.json.consumerInvoice ?? {}

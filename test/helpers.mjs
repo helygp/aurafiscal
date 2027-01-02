@@ -56,8 +56,8 @@ export async function makeEnv({ envVars = {}, limiter: limiterOpts = {}, registr
   const env = { NODE_ENV: 'test', AURAFISCAL_SERVICE_SECRET: MASTER, AURAFISCAL_VAULT_KEY: 'vault-key-for-tests', AURAFISCAL_REPO: 'memory',
     SPEDY_BASE_URL_SANDBOX: sim.url, SPEDY_WEBHOOK_SECRETS: WH_SECRET, AURAFISCAL_ENABLE_MOCK: enableMock ? 'true' : 'false', ...envVars }
   const config = loadConfig(env)
-  const registry = defaultRegistry({ config, limiter, ...registryOpts })
-  const built = await buildApp(env, { limiter, logger, registry, ...(repo ? { repo } : {}), ...(aurapayClient ? { aurapayClient } : {}), ...(certify ? { certify } : {}), ...(baseOpts ? { base: baseOpts } : {}), service: { today: () => today } })
+  const built = await buildApp(env, { limiter, logger, gateways: registryOpts, ...(repo ? { repo } : {}), ...(aurapayClient ? { aurapayClient } : {}), ...(certify ? { certify } : {}), ...(baseOpts ? { base: baseOpts } : {}), service: { today: () => today } })
+  const { registry } = built
   const server = await new Promise((r) => { const s = built.app.listen(0, '127.0.0.1', () => r(s)) })
   const base = `http://127.0.0.1:${server.address().port}`
 
