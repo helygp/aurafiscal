@@ -193,6 +193,14 @@ AURAFISCAL_SERVICE_SECRET=dev node src/server.js
 DATABASE_URL=postgres://… npm run migrate
 ```
 
+## NFC-e, Simples em 2027 e certificado (AuraCertify)
+
+- **NFC-e** (`model: 'nfce'`): mesma rota `POST /v1/invoices`, comprador opcional, `payments[]` obrigatório. Antes, configurar série e CSC em `PUT /v1/companies/:id/nfce`. Em contingência a nota volta com `status: processing` e `contingency: true`: já vale, já tem PDF/XML, e só cancela depois da SEFAZ confirmar.
+- **Devolução de venda**: NF-e com `purpose: 'devolution'`, `referencedKeys` e CFOP de entrada (1202, 1201, 1411).
+- **Simples desde 01/03/2027**: `PUT /v1/companies/:id/simples` com a receita de 12 meses e o mês (ou as duas alíquotas do contador). Regras e fontes em `src/simples.js`.
+- **AuraCertify** (`src/certify`): cofre de certificados A1, processo próprio (`node src/certify/server.js`, porta 3020), banco no schema `auracertify`, **sem rota pública**. Variáveis: `AURACERTIFY_KEY` (só nele), `AURACERTIFY_SERVICE_SECRET` (nele e no AuraFiscal), `DATABASE_URL`, `PORT=3020` (a imagem vem com 3010, que é a do AuraFiscal); no AuraFiscal, `AURACERTIFY_URL`. `AURACERTIFY_ALLOW_TEST_CERTS=true` só em teste. Perder `AURACERTIFY_KEY` é perder os certificados guardados.
+- Não provado com documento real: envio do certificado e configuração da NFC-e no Spedy exigem conta titular e um A1 válido.
+
 ## Deploy (futuro — NÃO feito)
 
 O `Dockerfile` (node:22-bookworm-slim, usuário `node`, healthcheck em Node) **não tem labels Traefik** de propósito.

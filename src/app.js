@@ -4,6 +4,8 @@
  * API v1 (JSON; autenticação: Authorization: Bearer <JWT de serviço do tenant>):
  *   GET  /health                               sem auth
  *   POST /v1/companies · GET /v1/companies · GET /v1/companies/:id
+ *   PUT  /v1/companies/:id/nfce {series, tokenId, csc, allowOfflineContingency} · PUT /v1/companies/:id/simples {rbt12, month | cbsRate, ibsRate}
+ *   PUT|GET|DELETE /v1/companies/:id/certificate · POST …/certificate/deliver · GET …/certificate/log · POST /v1/certificates/alerts/claim   (AuraCertify)
  *   POST /v1/invoices                          Idempotency-Key obrigatório (ou body.integrationId); 201 nova · 200 repetição (Idempotent-Replay: true)
  *   GET  /v1/invoices?orderId&status&companyId · GET /v1/invoices/:id · GET /v1/invoices/:id/events
  *   POST /v1/invoices/:id/refresh · /cancel {reason} (200 confirmado | 202 pendente) · /correct {text} (201 | 202)
@@ -80,6 +82,14 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
   v1.post('/companies', wrap(async (req, res) => { res.status(201).json(await service.createCompany(req.tenant, req.body)) }))
   v1.get('/companies', wrap(async (req, res) => { res.json({ companies: await service.listCompanies(req.tenant) }) }))
   v1.get('/companies/:id', wrap(async (req, res) => { res.json(await service.getCompany(req.tenant, req.params.id)) }))
+  v1.put('/companies/:id/nfce', wrap(async (req, res) => { res.json(await service.configureNfce(req.tenant, req.params.id, req.body)) }))
+  v1.put('/companies/:id/simples', wrap(async (req, res) => { res.json(await service.configureSimples(req.tenant, req.params.id, req.body)) }))
+  v1.put('/companies/:id/certificate', wrap(async (req, res) => { res.json(await service.putCertificate(req.tenant, req.params.id, { pfx: req.body?.pfx, password: req.body?.password, actor: req.actor })) }))
+  v1.get('/companies/:id/certificate', wrap(async (req, res) => { res.json(await service.certificateStatus(req.tenant, req.params.id)) }))
+  v1.delete('/companies/:id/certificate', wrap(async (req, res) => { res.json(await service.removeCertificate(req.tenant, req.params.id, req.actor)) }))
+  v1.post('/companies/:id/certificate/deliver', wrap(async (req, res) => { res.json(await service.deliverCertificate(req.tenant, req.params.id, req.actor)) }))
+  v1.get('/companies/:id/certificate/log', wrap(async (req, res) => { res.json(await service.certificateLog(req.tenant, req.params.id)) }))
+  v1.post('/certificates/alerts/claim', wrap(async (req, res) => { res.json(await service.claimCertificateAlerts(req.tenant)) }))
 
   /* notas */
   v1.post('/invoices', wrap(async (req, res) => {

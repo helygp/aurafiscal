@@ -66,8 +66,9 @@ export function mapSpedy(b, secrets) {
 }
 
 /** Recurso da API por modelo de nota. Sem modelo (notas antigas) = NF-e. */
-export const resourceOf = (model) => (model === 'nfse' ? '/service-invoices' : '/product-invoices')
+export const resourceOf = (model) => ({ nfse: '/service-invoices', nfce: '/consumer-invoices' }[model] ?? '/product-invoices')
 const modelOfInv = (inv) => inv?.payload?.model ?? inv?.model ?? 'nfe'
+const NFCE_NO_CCE = 'NFC-e não tem Carta de Correção: cancele e emita outra.'
 const NFSE_NO_CCE = 'NFS-e não tem Carta de Correção: cancele e emita uma nova nota.'
 
 const UNCERTAIN = { status: 'processing', uncertain: true, providerStatus: 'sem_confirmacao' }
@@ -91,13 +92,28 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     const url = `${base(ctx)}${path}`
     return limiter.schedule(schedKey, async () => {
       try {
-        const r = await fetchImpl(url, { method, headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), 'X-Api-Key': apiKey },
-          body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) })
+        const r = await fetchImpl(url, { method, headers: { Accept: 'application/json', ...(body !== undefined && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), 'X-Api-Key': apiKey },
+          body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) })
         const text = await r.text(); let json = null; try { json = text ? JSON.parse(text) : null } catch { /* não-JSON */ }
         const ra = Number(r.headers.get('retry-after'))
         return { ok: r.ok, status: r.status, json, text, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined }
       } catch (e) { return { ok: false, status: 0, network: true, json: null, text: '', netError: e?.name === 'TimeoutError' ? 'tempo esgotado' : 'falha de rede' } }
     }, { retries: 3, classify: (r) => (r.status === 429 ? { retryAfterMs: r.retryAfterMs } : idempotent && isAmbiguous(r) ? {} : null) })
+  }
+
+  /** Id da empresa no Spedy: o gravado, ou o achado pelo CNPJ na conta titular (a listagem não filtra: confere um a um). */
+  async function companyRef(ctx) {
+    if (!titularApiKey) return { status: 409, error: 'A chave da conta titular do Spedy (SPEDY_TITULAR_API_KEY) não está configurada neste servidor.' }
+    if (ctx.company.providerRef) return { id: ctx.company.providerRef }
+    for (let page = 1; page <= 20; page++) {
+      const r = await http(ctx, 'GET', `/companies?page=${page}&pageSize=100`, undefined, { apiKey: titularApiKey, schedKey: 'titular', idempotent: true })
+      if (!r.ok) return { status: 502, error: errText(r, { titularApiKey }) }
+      const list = Array.isArray(r.json) ? r.json : (r.json?.items ?? r.json?.data ?? [])
+      const hit = list.find((c) => String(c?.federalTaxNumber ?? '').replace(/\D/g, '') === ctx.company.cnpj)
+      if (hit?.id) return { id: String(hit.id) }
+      if (!list.length || !r.json?.hasNext) break
+    }
+    return { status: 409, error: 'Esta empresa não está cadastrada na conta titular do Spedy.' }
   }
 
   /* Regime normal (Presumido/Real): tributos já calculados em centavos por taxes.js → reais para o provedor. */
@@ -123,9 +139,36 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
       ibsAmount: R(z.ibs), cbsAmount: R(z.cbs), amountIncludesIbsCbs: false }      // o preço do item vai sem IBS/CBS; desde 01/03/2027 o Spedy soma os dois ao total
   }
 
+  /** Tributos do item, qualquer regime. Desde 01/03/2027 o Simples leva CST/cClassTrib e a alíquota efetiva (gTribSN), sem PIS/COFINS. */
+  function itemTaxes(ctx, i) {
+    if (i.normalTaxes) return normalItemTaxes(i)
+    const pc = (own, key) => (own === null ? undefined : { cst: Number(own ?? ctx.company?.config?.[key] ?? DEFAULT_PIS_COFINS_CST) })   // nunca fixo (bug 7); null = extinto
+    const s = i.simples
+    return { icms: { origin: Number(i.origin), csosn: Number(i.csosn) }, pis: pc(i.pisCst, 'pisCst'), cofins: pc(i.cofinsCst, 'cofinsCst'),
+      ...(s ? { ibsCbs: { cst: Number(s.cst), classification: Number(s.classification), simplesNacionalIbsRate: s.ibsRate, simplesNacionalIbsAmount: R(s.ibsAmount),
+        simplesNacionalCbsRate: s.cbsRate, simplesNacionalCbsAmount: R(s.cbsAmount) } } : {}) }
+  }
+  const itemBody = (ctx, i) => ({
+    code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, gtinCode: i.ean || undefined,
+    cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
+    unitTax: i.unit, quantityTax: i.qty, unitTaxAmount: i.unitPrice,          // tributável = comercial (exigido nos itens inline)
+    simplesNacionalActivity: i.simples?.activity, taxes: itemTaxes(ctx, i),
+  })
+
+  /** Corpo da NFC-e (CreateConsumerInvoiceDto): venda no balcão, comprador opcional, pagamento obrigatório. */
+  function buildConsumerBody(ctx, p) {
+    return {
+      integrationId: String(p.invoiceId).slice(0, 36), isFinalCustomer: true, operationType: 'outgoing', purposeType: 'normal', destination: 'internal', presenceType: 'presence',
+      operationNature: 'Venda de mercadoria', sendEmailToCustomer: Boolean(p.buyer?.email), issue: true, additionalInformation: p.note || undefined,
+      receiver: p.buyer ? { name: p.buyer.name || undefined, federalTaxNumber: p.buyer.document, email: p.buyer.email || undefined, stateTaxNumberIndicator: ieIndicatorMap[9] } : undefined,
+      items: p.items.map((i) => itemBody(ctx, i)), payments: p.payments.map((x) => ({ method: x.method, amount: x.amount })), transport: { freightModality: 'free' },
+      total: p.taxTotals ? normalTotals(p) : { invoiceAmount: p.total, productAmount: p.total },
+    }
+  }
+
   /** Corpo da NF-e (CreateProductInvoiceDto). Pura: testável sem rede. */
   function buildBody(ctx, p) {
-    const b = p.buyer
+    const b = p.buyer, devolution = p.purpose === 'devolution'
     const finalCustomer = typeof p.isFinalCustomer === 'boolean' ? p.isFinalCustomer : b.ieIndicator === 9
     const method = p.payment?.method ?? ctx.company?.config?.defaultPaymentMethod ?? 'other'
     const receiver = {
@@ -136,21 +179,12 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     }
     return {
       integrationId: String(p.invoiceId).slice(0, 36),
-      isFinalCustomer: finalCustomer, operationType: 'outgoing', purposeType: 'normal', destination: p.interstate ? 'interstate' : 'internal',
-      presenceType: 'none', operationNature: 'Venda de mercadoria', sendEmailToCustomer: false, issue: true,
-      additionalInformation: p.note || undefined,
+      isFinalCustomer: finalCustomer, operationType: devolution ? 'incoming' : 'outgoing', purposeType: devolution ? 'devolution' : 'normal', destination: p.interstate ? 'interstate' : 'internal',
+      presenceType: 'none', operationNature: devolution ? 'Devolução de venda' : 'Venda de mercadoria', sendEmailToCustomer: false, issue: true,
+      additionalInformation: p.note || undefined, referencedDocuments: devolution ? p.referencedKeys.map((accessKey) => ({ accessKey })) : undefined,
       receiver,
-      items: p.items.map((i) => ({
-        code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, gtinCode: i.ean || undefined,
-        cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
-        unitTax: i.unit, quantityTax: i.qty, unitTaxAmount: i.unitPrice,          // tributável = comercial (exigido nos itens inline)
-        taxes: i.normalTaxes ? normalItemTaxes(i) : {
-          icms: { origin: Number(i.origin), csosn: Number(i.csosn) },
-          pis: { cst: Number(i.pisCst ?? ctx.company?.config?.pisCst ?? DEFAULT_PIS_COFINS_CST) },        // nunca fixo (bug 7)
-          cofins: { cst: Number(i.cofinsCst ?? ctx.company?.config?.cofinsCst ?? DEFAULT_PIS_COFINS_CST) },
-        },
-      })),
-      payments: [{ method, amount: invoiceTotal(p) }],                              // enum do provedor (bug 2)
+      items: p.items.map((i) => itemBody(ctx, i)),
+      payments: devolution ? [{ method: 'noPayment', amount: 0 }] : [{ method, amount: invoiceTotal(p) }],                              // enum do provedor (bug 2)
       total: p.taxTotals ? normalTotals(p) : { invoiceAmount: p.total, productAmount: p.total },
     }
   }
@@ -177,11 +211,11 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
   }
 
   return {
-    name: 'spedy', implemented: true, environments: ['sandbox', 'production'], buildBody, buildServiceBody, models: ['nfe', 'nfse'],
+    name: 'spedy', implemented: true, environments: ['sandbox', 'production'], buildBody, buildServiceBody, buildConsumerBody, models: ['nfe', 'nfce', 'nfse'],
 
     async emit(ctx, p) {
-      const nfse = p.model === 'nfse'
-      const r = await http(ctx, 'POST', resourceOf(p.model), nfse ? buildServiceBody(ctx, p) : buildBody(ctx, p))
+      const build = { nfse: buildServiceBody, nfce: buildConsumerBody }[p.model] ?? buildBody
+      const r = await http(ctx, 'POST', resourceOf(p.model), build(ctx, p))
       if (r.status === 429) return { notSent: true, retryAfterMs: r.retryAfterMs ?? 1000 }       // o provedor não processou: pode reenviar
       if (isAmbiguous(r)) return { ...UNCERTAIN }
       if (r.status === 401 || r.status === 403) return { status: 'error', error: 'Chave da Spedy recusada.' }
@@ -225,6 +259,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
     /** CC-e. VALIDAR NO SANDBOX: a resposta de sucesso não é documentada (eventId lido de eventId|id se vier). */
     async correct(ctx, inv, text) {
       if (modelOfInv(inv) === 'nfse') return { ok: false, error: NFSE_NO_CCE }
+      if (modelOfInv(inv) === 'nfce') return { ok: false, error: NFCE_NO_CCE }
       if (!inv.externalId) return { ok: false, error: 'Nota sem identificador no provedor.' }
       const r = await http(ctx, 'POST', `/product-invoices/${encodeURIComponent(inv.externalId)}/corrections`, { letter: normalizeLetter(text) })
       if (r.status === 429) return { ok: false, notSent: true, retryAfterMs: r.retryAfterMs ?? 1000, error: 'Limite de requisições do provedor. Tente novamente.' }   // #381: o provedor não processou
@@ -254,6 +289,28 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
       return { ok: true, providerRef: r.json?.id ? String(r.json.id) : undefined, apiKey: typeof apiKey === 'string' ? apiKey : undefined }
     },
 
+    /** Envia o A1 à empresa no Spedy. O arquivo só passa pela memória. Exige a chave titular. */
+    async sendCertificate(ctx, { pfx, password }) {
+      const ref = await companyRef(ctx); if (ref.error) return { ok: false, status: ref.status, error: ref.error }
+      const form = new FormData()
+      form.append('certificateFile', new Blob([pfx], { type: 'application/x-pkcs12' }), 'certificado.pfx'); form.append('password', password)
+      const r = await http(ctx, 'POST', `/companies/${encodeURIComponent(ref.id)}/certificates`, form, { apiKey: titularApiKey, schedKey: 'titular' })
+      if (!r.ok) return { ok: false, status: 502, network: isAmbiguous(r), error: errText(r, { titularApiKey, password }) }
+      return { ok: true, providerRef: ref.id, certificateId: r.json?.id ?? null, expiresAt: r.json?.expirationAt ?? null }
+    },
+
+    /** Série e CSC da NFC-e. O PUT grava o objeto inteiro: lê, troca só o bloco da NFC-e e devolve o resto igual. */
+    async configureConsumer(ctx, { series, nextNumber, tokenId, csc, allowOfflineContingency }) {
+      const ref = await companyRef(ctx); if (ref.error) return { ok: false, status: ref.status, error: ref.error }
+      const opts = { apiKey: titularApiKey, schedKey: 'titular' }, url = `/companies/${encodeURIComponent(ref.id)}/settings`
+      const cur = await http(ctx, 'GET', url, undefined, { ...opts, idempotent: true })
+      if (!cur.ok || !cur.json || typeof cur.json !== 'object') return { ok: false, status: 502, error: errText(cur, { titularApiKey }) }
+      const was = cur.json.consumerInvoice ?? {}
+      const r = await http(ctx, 'PUT', url, { ...cur.json, consumerInvoice: { ...was, series: String(series), ...(nextNumber ? { nextNumber } : {}), tokenId, csc, allowOfflineContingency,
+        environmentType: ctx.environment === 'production' ? 'production' : 'development' } }, opts)
+      return r.ok ? { ok: true, providerRef: ref.id } : { ok: false, status: 502, error: errText(r, { titularApiKey, csc }) }
+    },
+
     /** Segredos de assinatura candidatos: o da empresa (se houver) + os da conta (env). */
     webhookSecretsFor(company, companySecrets) { return [companySecrets?.webhookSecret, ...webhookSecrets].filter(Boolean) },
 
@@ -265,7 +322,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
       const d = body?.data ?? {}
       const cnpj = String(d.company?.federalTaxNumber ?? d.invoice?.company?.federalTaxNumber ?? '').replace(/\D/g, '') || undefined
       if (!/^invoice\./.test(ev)) return { ignored: true, event: ev, cnpj }
-      if (d.model && !['productInvoice', 'serviceInvoice'].includes(d.model)) return { ignored: true, event: ev, cnpj }   // NFC-e ainda não é tratada
+      if (d.model && !['productInvoice', 'consumerInvoice', 'serviceInvoice'].includes(d.model)) return { ignored: true, event: ev, cnpj }
       return { event: ev, eventId: body?.id, externalId: d.id, integrationId: d.integrationId, cnpj, environment: normEnvironment(d.environmentType) ?? undefined, result: mapSpedy(d) }
     },
   }

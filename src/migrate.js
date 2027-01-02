@@ -43,7 +43,7 @@ export async function migrate(pool, { dir = DIR, schema = 'aurafiscal', log = co
         await client.query(m.sql)
         await client.query(`INSERT INTO ${schema}.schema_migrations (name, checksum) VALUES ($1,$2)`, [m.name, m.checksum])
         await client.query('COMMIT')
-        applied.push(m.name); log.info?.(`[aurafiscal] migration aplicada: ${m.name}`)
+        applied.push(m.name); log.info?.(`[${schema}] migration aplicada: ${m.name}`)
       } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e }
     }
     return applied

@@ -27,7 +27,7 @@ describe('validação do payload de NFS-e', () => {
   })
   test('validateInvoicePayload despacha por model', () => {
     assert.equal(validateInvoicePayload(nfseInput(), company0).payload.model, 'nfse')
-    const bad = validateInvoicePayload({ ...nfseInput(), model: 'nfce' }, company0)
+    const bad = validateInvoicePayload({ ...nfseInput(), model: 'cte' }, company0)
     assert.equal(bad.ok, false); assert.match(bad.problems[0].message, /model deve ser/)
   })
   test('tomador sem endereço é aceito (pessoa física)', () => {

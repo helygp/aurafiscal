@@ -61,9 +61,16 @@ describe('emissão: trava e corpo enviado ao Spedy', () => {
     assert.equal(emit(FEB, NFE, { ncm: '22021000' }).ok, true); assert.equal(emit(MARCH, NFE, { ncm: '22021000' }).ok, false); assert.equal(emit(MARCH, NFE, { ncm: '22029900' }).ok, true)
     assert.match(messages(emit('2028-01-01')), /2028/); assert.equal(emit('2027-12-31').ok, true)
   })
-  test('Simples e MEI: emitem até 28/02/2027 e são recusados depois', () => {
-    for (const taxRegime of ['simples', 'mei']) { const at = (date) => validateInvoicePayload(payload({ csosn: '102' }), company({}, { taxRegime }), { date }); assert.equal(at(FEB).ok, true); assert.match(messages(at(MARCH)), /alíquota efetiva/) }
-    assert.equal(periodProblem(FEB, 'simples'), null)
+  test('Simples: até 28/02/2027 nada muda; depois leva a alíquota efetiva, sem PIS/COFINS, e o total não muda', () => {
+    const at = (date, config = {}, taxRegime = 'simples') => validateInvoicePayload(payload({ csosn: '102' }), company({}, { taxRegime, config }), { date })
+    assert.equal(at(FEB).payload.items[0].simples, undefined); assert.equal(at(FEB).payload.items[0].pisCst, '49')
+    assert.match(messages(at(MARCH)), /receita dos últimos 12 meses/); assert.match(messages(at(MARCH, { simples: { rbt12: 4_000_000 } })), /sublimite/); assert.match(messages(at(MARCH, { simples: { rbt12: 1, regularRegime: true } })), /fora do Simples/)
+    const v = at(MARCH, { simples: { rbt12: 180_000 } }), i = v.payload.items[0]
+    assert.equal(v.ok, true, messages(v)); assert.equal(i.pisCst, null); assert.equal(i.simples.activity, 'resaleOrIndustrializationAnnexI')
+    const gw = createSpedyGateway({ baseUrls: { sandbox: 'http://x' }, limiter: createLimiter({}) }), b = gw.buildBody({ company: company({}, { taxRegime: 'simples' }) }, { ...v.payload, invoiceId: crypto.randomUUID() }), t = b.items[0].taxes
+    assert.equal(t.pis, undefined); assert.equal(t.cofins, undefined); assert.equal(t.ibsCbs.cst, 0); assert.equal(t.ibsCbs.simplesNacionalCbsRate, i.simples.cbsRate); assert.equal(b.items[0].simplesNacionalActivity, 'resaleOrIndustrializationAnnexI')
+    assert.equal(b.total.invoiceAmount, v.payload.total); assert.equal(b.payments[0].amount, v.payload.total)
+    const mei = at(MARCH, {}, 'mei'); assert.equal(mei.ok, true); assert.equal(mei.payload.items[0].simples, undefined); assert.equal(mei.payload.items[0].pisCst, null)
   })
   test('NFS-e: regime normal recusado pela competência; Simples segue', () => {
     const nfse = (taxRegime, o, date) => validateServiceInvoicePayload({ model: 'nfse', total: 100, description: 'x', buyer: { name: 'C', document: CNPJ_BUYER }, ...o }, company({}, { taxRegime }), { date })
@@ -110,7 +117,9 @@ describe('motor a partir de 01/03/2027', () => {
     const { icmsBaseIncludesIbsCbs: _x, ...nfe } = NFE, engine = await setup(nfe)
     assert.equal((await engine.calculate(sale({ date: FEB }))).totals.invoice, 300); await denied(engine, sale(), /perfil fiscal/)
   })
-  test('Simples em março e datas de 2028 são recusados', async () => {
-    await denied(await setup({ csosn: '102' }, 'simples'), sale({ issuer: { cnae: '1539400', uf: 'SP', regime: 'simples' } }), /alíquota efetiva/); await denied(await setup(), sale({ date: '2028-01-01' }), /2028/)
+  test('Simples em março calcula sem PIS/COFINS; datas de 2028 são recusadas', async () => {
+    const r = await (await setup({ csosn: '102' }, 'simples')).calculate(sale({ issuer: { cnae: '1539400', uf: 'SP', regime: 'simples' } }))
+    assert.deepEqual(r.items[0].taxes, { ibsCbs: { cst: '000', classification: '000001' } }); assert.equal(r.totals.invoice, r.totals.products)
+    await denied(await setup(), sale({ date: '2028-01-01' }), /2028/)
   })
 })
