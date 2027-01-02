@@ -32,5 +32,5 @@ describe('conta titular no painel', () => {
 
 test('saindo de serviço, a saúde responde 503 e o resto segue atendendo', async () => {
   const env = await makeEnv(); assert.equal((await env.call('GET', '/health', { noAuth: true })).status, 200); env.app.locals.draining = true
-  assert.equal((await env.call('GET', '/health', { noAuth: true })).status, 503); assert.equal((await env.call('GET', '/v1/companies')).status, 200); await env.close()
+  assert.equal((await env.call('GET', '/health', { noAuth: true })).status, 503); const r = await env.call('GET', '/v1/companies'); assert.equal(r.status, 200); assert.equal(r.headers.get('connection'), 'close'); await env.close()
 })

@@ -43,6 +43,8 @@ export function createApp({ service, auth, repo, logger, limits = {}, aurapayBil
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
+  // saindo de serviço: fecha a conexão a cada resposta, e a próxima chamada já encontra o novo
+  app.use((_req, res, next) => { if (app.locals.draining) res.set('Connection', 'close'); next() })
   app.use((_req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); next() })
 
   app.get('/health', wrap(async (_req, res) => {
