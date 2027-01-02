@@ -14,6 +14,7 @@ import { toCents } from '../validate.js'
 import { computeItemTaxes, sumTaxes, isNormalRegime, isCharged, periodProblem, DEFAULTS } from '../taxes.js'
 import { OPERATIONS, REGIMES, UFS, exceptionFor, mergeRule } from './profiles.js'
 import { isDate } from './versioning.js'
+import { benefitProblem } from '../benefit.js'
 
 /** Início do IBS/CBS na nota. O fim da janela e as regras da cobrança (01/03/2027) estão em taxes.js. */
 const COVERED_FROM = '2026-01-01'
@@ -75,6 +76,10 @@ export function decideItem({ item, profile, op, date, fromUf, toUf, nonTaxpayer,
   if (withheld && !cest) problems.push('Mercadoria com ST exige o CEST. Informe o CEST do produto.')
   if (!withheld && candidates.length) alerts.push(`O NCM ${item.ncm} aparece na lista do CEST. Confira se há substituição tributária em ${toUf}.`)
 
+  // venda interestadual tributada (CST 00) não leva o cBenef do tratamento interno
+  const benefitCode = (!normal || icmsCst === r.icmsCst || icmsCst !== '00') && r.benefitCode ? r.benefitCode : null
+  const bp = benefitProblem({ code: benefitCode, uf: fromUf, date, ...(normal ? { cst: icmsCst } : { csosn: r.csosn }) }); if (bp) problems.push(bp[0].toUpperCase() + bp.slice(1))
+
   let taxes, computed = null
   if (normal) {
     const ibs = { ...DEFAULTS.ibsCbs, ...r.ibsCbs }
@@ -102,7 +107,7 @@ export function decideItem({ item, profile, op, date, fromUf, toUf, nonTaxpayer,
     taxes = isCharged(date) ? (profile.regime === 'mei' ? {} : { ibsCbs: { cst: r.ibsCbs?.cst ?? '000', classification: r.ibsCbs?.classification ?? '000001' } }) : { pis: { cst: r.pisCst ?? '49' }, cofins: { cst: r.cofinsCst ?? '49' } }
   }
   if (problems.length) return { problems, alerts }
-  return { problems, alerts, computed, decision: { code: item.code, ncm: item.ncm, operation: op, cfop: c.cfop, csosn: normal ? null : r.csosn, cest, taxes, rule: x ? { ncm: x.ncm, note: x.note ?? null } : { ncm: null, note: null } } }
+  return { problems, alerts, computed, decision: { code: item.code, ncm: item.ncm, operation: op, cfop: c.cfop, csosn: normal ? null : r.csosn, cest, benefitCode, taxes, rule: x ? { ncm: x.ncm, note: x.note ?? null } : { ncm: null, note: null } } }
 }
 
 export function createEngine({ profiles, base }) {

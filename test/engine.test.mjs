@@ -50,12 +50,12 @@ describe('venda de calçados, Lucro Presumido', () => {
     assert.equal((await m.calc(sale({ date: '2027-02-28' }))).items.length, 1); await m.denied(sale({ date: '2027-03-01' }), /01\/03\/2027/); await m.denied(sale({ date: '2025-12-31' }), /01\/01\/2026/)
   })
   test('a emissão com a resposta do motor sai com os mesmos centavos, mesmo com outra configuração na empresa', async () => {
-    const { calc } = await setup({ nfe: { ...NFE, icmsCst: '20', icmsCstInterstate: '00', icmsBaseReduction: 33.33, ipiCst: '50', ipiRate: 3.25 } })
+    const { calc } = await setup({ nfe: { ...NFE, icmsCst: '20', benefitCode: 'SP099999', icmsCstInterstate: '00', icmsBaseReduction: 33.33, ipiCst: '50', ipiRate: 3.25 } })
     for (const buyer of [{ uf: 'SP', ieIndicator: 9 }, { uf: 'SP', ieIndicator: 1, finalConsumer: true }, { uf: 'SP', ieIndicator: 1 }, { uf: 'PR', ieIndicator: 1 }]) for (const date of ['2026-12-31', '2027-01-15']) {
       const r = await calc(sale({ date, buyer, items: [item({ total: 123.45 }), item({ code: 'B', total: 77.77 })] })), pr = buyer.uf === 'PR'
       const v = validateInvoicePayload({ total: r.totals.products, interstate: r.interstate, isFinalCustomer: r.isFinalCustomer,
         buyer: { name: 'Loja', document: CNPJ_BUYER, ieIndicator: buyer.ieIndicator, stateRegistration: '1', address: { street: 'R', district: 'C', city: 'X', state: buyer.uf, zip: '14400000', cityIbge: pr ? '4106902' : '3516200' } },
-        items: r.items.map((i) => ({ code: i.code, description: 'x', ncm: i.ncm, origin: 0, unit: 'PAR', qty: 1, unitPrice: i.total, total: i.total, cfop: i.cfop, taxes: i.taxes })) },
+        items: r.items.map((i) => ({ code: i.code, description: 'x', ncm: i.ncm, origin: 0, unit: 'PAR', qty: 1, unitPrice: i.total, total: i.total, cfop: i.cfop, benefitCode: i.benefitCode, taxes: i.taxes })) },
       { taxRegime: 'presumido', stateRegistration: '1', address: { state: 'SP' }, config: { nfe: { icmsRate: 7, pisRate: 9 } } }, { date })
       assert.deepEqual(v.problems, []); const z = v.payload.taxTotals, t = r.totals.taxes
       assert.deepEqual([z.icmsBase, z.icms, z.ipi, z.pis, z.cofins, z.ibsCbsBase, z.ibsState, z.ibsCity, z.cbs], [t.icmsBase, t.icms, t.ipi, t.pis, t.cofins, t.ibsCbsBase, t.ibsState, t.ibsCity, t.cbs].map((x) => Math.round(x * 100)))
@@ -87,10 +87,10 @@ describe('o que as regras não cobrem é recusado', () => {
 
 describe('exceções, substituição tributária e base pública', () => {
   test('exceção com mais dígitos vence e não herda o CST interestadual da regra geral', async () => {
-    const m = await setup({ nfe: { ...NFE, icmsCst: '20', icmsBaseReduction: 50, icmsCstInterstate: '00' }, ncm: [{ ncm: '64', icmsRate: 12 }, { ncm: '640399', icmsCst: '40', icmsCstInterstate: '41', note: 'isento' }] })
+    const m = await setup({ nfe: { ...NFE, icmsCst: '20', benefitCode: 'SP010190', icmsBaseReduction: 50, icmsCstInterstate: '00' }, ncm: [{ ncm: '64', icmsRate: 12 }, { ncm: '640399', icmsCst: '40', benefitCode: 'SP099999', icmsCstInterstate: '41', note: 'isento' }] })
     const i = async (ncm, uf) => (await m.calc(sale({ buyer: { uf }, items: [item({ ncm })] }))).items[0], a = await i('64039990', 'SP')
     assert.deepEqual([a.taxes.icms.cst, a.amounts.icms, a.rule], ['40', 0, { ncm: '640399', note: 'isento' }]); assert.equal((await i('64039990', 'PR')).taxes.icms.cst, '41')
-    assert.deepEqual((await i('64041100', 'SP')).taxes.icms, { cst: '20', rate: 12, baseReduction: 50 }); assert.deepEqual((await i('64041100', 'PR')).taxes.icms, { cst: '00', rate: 12 }); assert.equal((await i('42033000', 'SP')).taxes.icms.rate, 18)
+    assert.deepEqual((await i('64041100', 'SP')).taxes.icms, { cst: '20', rate: 12, baseReduction: 50 }); assert.deepEqual((await i('64041100', 'PR')).taxes.icms, { cst: '00', rate: 12 }); assert.deepEqual([(await i('64041100', 'SP')).benefitCode, (await i('64041100', 'PR')).benefitCode, (await i('64039990', 'PR')).benefitCode], ['SP010190', null, 'SP099999']); assert.equal((await i('42033000', 'SP')).taxes.icms.rate, 18)
     const p = approvalProblems({ regime: 'presumido', rules: { operations: OPS, nfe: { ...NFE, icmsCstInterstate: '00' }, ncm: [{ ncm: '64', icmsCst: '40' }] } }); assert.match(p.join(), /NCM 64: informe o CST de ICMS interestadual/)
     assert.match(approvalProblems({ regime: 'real', rules: { operations: OPS, nfe: { icmsCst: '00', icmsRate: 18 }, ncm: [] } }).join(), /Lucro Real/)
   })

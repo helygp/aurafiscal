@@ -395,7 +395,7 @@ O chamador manda só os fatos da venda; o serviço devolve CFOP, CST/CSOSN, alí
   "items": [ { "code": "SKU1", "ncm": "64039990", "origin": 0, "total": 300, "cest": "…" } ] }   // cest e operation opcionais
 ```
 
-Resposta: `profile` (id, versão e aprovação, para guardar junto da nota), `items[]` com `cfop`, `csosn`, `cest`, `taxes`, `amounts` e a exceção usada (`rule`),
+Resposta: `profile` (id, versão e aprovação, para guardar junto da nota), `items[]` com `cfop`, `csosn`, `cest`, `benefitCode` (cBenef), `taxes`, `amounts` e a exceção usada (`rule`),
 `totals` e `alerts`. `items[].taxes` e `isFinalCustomer` já estão no formato de `POST /v1/invoices`: copiando os dois, a nota sai com os mesmos centavos.
 
 - **422 `not_covered`**: alguma regra falta. Vem `problems[]` com o item e o motivo, e nada é calculado. **422 `invalid_facts`**: dado ausente ou inválido.

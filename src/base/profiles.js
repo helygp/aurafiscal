@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { HttpError } from '../service.js'
 import { isNormalRegime } from '../taxes.js'
 import { addDays, isDate, todaySP } from './versioning.js'
+import { BENEFIT_RE, benefitProblem, normBenefit } from '../benefit.js'
 
 export const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
 export const REGIMES = ['simples', 'mei', 'presumido', 'real']
@@ -34,6 +35,7 @@ const taxes = {
   csosn: cst(/^(101|102|103|201|202|203|300|400|500|900)$/, 'CSOSN inválido.'),
   icmsCst: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS deve ser 00, 20, 40, 41, 50 ou 60.'), icmsRate: rate, icmsBaseReduction: rate,
   icmsCstInterstate: cst(/^(00|20|40|41|50|60)$/, 'CST de ICMS interestadual deve ser 00, 20, 40, 41, 50 ou 60.'),   // vazio = igual ao interno, que então precisa ser 00
+  benefitCode: z.preprocess((v) => normBenefit(v) ?? undefined, z.string().regex(BENEFIT_RE, 'Código de benefício fiscal: sigla do estado e números, como SP099999.').optional()),   // cBenef
   icmsBaseIncludesIbsCbs: opt(z.boolean({ message: 'CBS e IBS na base do ICMS: responda sim ou não.' })),               // só usado a partir de 01/03/2027; sem resposta, a nota é recusada
   ipiCst: cst(/^(5[0-5]|99)$/, 'CST de IPI de saída deve ser 50 a 55 ou 99.'), ipiRate: rate, ipiEnq: cst(/^\d{3}$/, 'Enquadramento do IPI tem 3 dígitos.'),
   pisCst: cst(/^\d{2}$/, 'CST de PIS tem 2 dígitos.'), pisRate: rate, cofinsCst: cst(/^\d{2}$/, 'CST de COFINS tem 2 dígitos.'), cofinsRate: rate,
@@ -52,18 +54,18 @@ export const profileSchema = z.object({
   }).strict(),
 }).strict()
 
-/** Regra geral + exceção. A exceção que troca o CST de ICMS não herda o CST interestadual da regra geral: seria de outro tratamento. */
+/** Regra geral + exceção. A exceção que troca o CST ou o CSOSN não herda o CST interestadual nem o cBenef da regra geral: seriam de outro tratamento. */
 export function mergeRule(nfe, x) {
   if (!x) return nfe
   const { ncm: _n, note: _t, ...o } = Object.fromEntries(Object.entries(x).filter(([, v]) => v !== undefined))
   const ibsCbs = { ...nfe.ibsCbs, ...o.ibsCbs }
-  return { ...nfe, ...(o.icmsCst ? { icmsCstInterstate: undefined } : {}), ...o, ...(Object.keys(ibsCbs).length ? { ibsCbs } : {}) }
+  return { ...nfe, ...(o.icmsCst ? { icmsCstInterstate: undefined } : {}), ...(o.icmsCst || o.csosn ? { benefitCode: undefined } : {}), ...o, ...(Object.keys(ibsCbs).length ? { ibsCbs } : {}) }
 }
 /** Exceção que vale para o NCM: a de mais dígitos. */
 export const exceptionFor = (rules, ncm) => rules.ncm.filter((x) => ncm.startsWith(x.ncm)).sort((a, b) => b.ncm.length - a.ncm.length)[0] ?? null
 
 /** Problemas que impedem a aprovação (rascunho pode ficar incompleto). */
-export function approvalProblems(p) {
+export function approvalProblems(p, today = todaySP()) {
   const out = [], normal = isNormalRegime(p.regime), { nfe, operations, ncm } = p.rules
   if (!operations.length) out.push('Inclua pelo menos uma operação com CFOP.')
   const ops = new Set()
@@ -89,6 +91,7 @@ export function approvalProblems(p) {
       if (r.icmsCst || r.icmsCstInterstate) out.push(`${where}: CST de ICMS é só para o regime normal; use CSOSN.`)
       if (!r.csosn) out.push(`${where}: informe o CSOSN.`)
     }
+    const bp = benefitProblem({ code: r.benefitCode, uf: p.uf, date: p.validFrom > today ? p.validFrom : today, ...(normal ? { cst: r.icmsCst } : { csosn: r.csosn }) }); if (bp) out.push(`${where}: ${bp}`)
     if (['50', '99'].includes(r.ipiCst) && r.ipiRate == null) out.push(`${where}: informe a alíquota de IPI.`)
   }
   return [...new Set(out)]
@@ -107,7 +110,7 @@ export function createProfileService({ repo, base, today = todaySP }) {
     return repo.approveProfile(id, by, async (d, approved) => {
       if (!d) throw new HttpError(404, 'Perfil não encontrado.', { code: 'not_found' })
       if (d.status !== 'draft') throw new HttpError(409, 'Só rascunho pode ser aprovado.', { code: 'not_draft' })
-      const problems = approvalProblems(d)
+      const problems = approvalProblems(d, today())
       for (const n of d.rules.ncm) if ((await base.status()).find((s) => s.id === 'ncm').rows && !(await base.prefix('ncm', n.ncm, undefined, 1)).length) problems.push(`NCM ${n.ncm}: não existe na tabela vigente.`)
       if (problems.length) throw new HttpError(422, 'O perfil ainda não pode ser aprovado.', { code: 'not_ready', problems })
       const clash = approved.find((p) => p.profileKey !== d.profileKey && p.regime === d.regime && p.uf === d.uf && overlap(p, d) && p.cnaes.some((c) => d.cnaes.includes(c)))
@@ -139,7 +142,7 @@ export function createProfileService({ repo, base, today = todaySP }) {
     match, approve,
     async listPublic() { const d = today(); return (await repo.listProfiles({ status: 'approved' })).filter((p) => !p.validTo || p.validTo >= d).map(({ rules, ...p }) => { const { rules: _r, ...v } = publicView(p); return v }) },
     list: () => repo.listProfiles(),
-    async get(id) { const p = await must(id); return { profile: p, versions: (await repo.listProfiles({ profileKey: p.profileKey })).sort((a, b) => b.version - a.version), problems: p.status === 'draft' ? approvalProblems(p) : [] } },
+    async get(id) { const p = await must(id); return { profile: p, versions: (await repo.listProfiles({ profileKey: p.profileKey })).sort((a, b) => b.version - a.version), problems: p.status === 'draft' ? approvalProblems(p, today()) : [] } },
     create: async (body, by) => repo.insertProfile({ ...parse(body), by }),
     async update(id, body, by) {
       const p = await must(id), data = parse(body)

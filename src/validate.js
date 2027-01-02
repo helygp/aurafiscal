@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { isNormalRegime, isCharged, periodProblem, computeItemTaxes, sumTaxes } from './taxes.js'
 import { simplesItem, ACTIVITIES } from './simples.js'
 import { todaySP } from './base/versioning.js'
+import { benefitProblem, normBenefit } from './benefit.js'
 
 const digits = (v) => String(v ?? '').replace(/\D/g, '')
 export const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100 + (n >= 0 ? 1e-7 : -1e-7)) : NaN }
@@ -43,7 +44,7 @@ const itemSchema = z.object({
   code: z.union([z.string(), z.number()]), description: z.string().trim().min(1), ncm: z.union([z.string(), z.number()]),
   origin: z.coerce.number().int().min(0).max(8), ean: z.string().optional().nullable(), unit: z.string().trim().min(1).max(6),
   qty: z.coerce.number(), unitPrice: z.coerce.number(), total: z.coerce.number(), cfop: z.union([z.string(), z.number()]), csosn: z.union([z.string(), z.number()]).optional().nullable(),
-  cest: z.union([z.string(), z.number()]).optional().nullable(),
+  cest: z.union([z.string(), z.number()]).optional().nullable(), benefitCode: z.string().max(20).optional().nullable(),   // cBenef (benefit.js)
   // regime normal: taxes.icms{cst,rate,baseReduction} · ipi{cst,rate,enq} · pis/cofins{cst,rate} · ibsCbs{cst,classification,…} (ver taxes.js)
   taxes: z.object({ pis: z.object({ cst: z.union([z.string(), z.number()]) }).passthrough().optional(), cofins: z.object({ cst: z.union([z.string(), z.number()]) }).passthrough().optional() }).passthrough().optional(),
 }).passthrough()
@@ -112,8 +113,10 @@ function mapItems(list, { company, normal, interstate, inbound = false, coState,
       if (r.problem) { if (idx === 0) add('empresa', r.problem) } else simples = r.simples
       if (i.simplesActivity && !ACTIVITIES.includes(i.simplesActivity)) add('itens', `${nm}: atividade do Simples inválida.`)
     }
+    const benefitCode = normBenefit(i.benefitCode), bp = benefitProblem({ code: benefitCode, uf: coState, date, ...(normal ? { cst: normalTaxes?.icms?.cst } : { csosn }) })
+    if (bp) add('itens', `${nm}: ${bp}`)
     const noPisCofins = !normal && isCharged(date)                  // extintos em 01/03/2027
-    return { code: String(i.code), description: i.description, ncm, cest, origin: i.origin, ean: i.ean || null, unit: String(i.unit).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'UN',
+    return { code: String(i.code), description: i.description, ncm, cest, ...(benefitCode ? { benefitCode } : {}), origin: i.origin, ean: i.ean || null, unit: String(i.unit).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'UN',
       qty, unitPrice: priceC / 100, total: totalC / 100, totalCents: totalC, cfop, csosn: normal ? null : csosn,
       pisCst: normalTaxes ? normalTaxes.pis?.cst ?? null : noPisCofins ? null : pis, cofinsCst: normalTaxes ? normalTaxes.cofins?.cst ?? null : noPisCofins ? null : cofins, normalTaxes, ...(simples ? { simples } : {}) }
   })

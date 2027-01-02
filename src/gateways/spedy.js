@@ -149,7 +149,7 @@ export function createSpedyGateway({ baseUrls, limiter, fetchImpl = fetch, titul
         simplesNacionalCbsRate: s.cbsRate, simplesNacionalCbsAmount: R(s.cbsAmount) } } : {}) }
   }
   const itemBody = (ctx, i) => ({
-    code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, gtinCode: i.ean || undefined,
+    code: i.code, description: i.description, ncm: i.ncm, cest: i.cest || undefined, taxBenefitCode: i.benefitCode || undefined, gtinCode: i.ean || undefined,
     cfop: Number(i.cfop), unit: i.unit, quantity: i.qty, unitAmount: i.unitPrice, totalAmount: i.total,
     unitTax: i.unit, quantityTax: i.qty, unitTaxAmount: i.unitPrice,          // tributável = comercial (exigido nos itens inline)
     simplesNacionalActivity: i.simples?.activity, taxes: itemTaxes(ctx, i),
